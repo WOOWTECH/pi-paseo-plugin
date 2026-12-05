@@ -97,11 +97,8 @@ test('prior revisions include the frozen 0.18.1 release and earlier releases new
 });
 
 test('the previous 0.18.1 lock remains controllable only with its frozen receipt and patch bytes',t=>{
- const {loc,root}=runtime(t);markRuntimeReady(loc);
- const oldRevision='0.18.1-r1-5c179b2ea977',old=path.join(loc.runtimeDir,'releases',oldRevision);
- const receiptFile=path.join(root,'.pi-paseo-runtime.json'),receipt=JSON.parse(fs.readFileSync(receiptFile));
- fs.writeFileSync(receiptFile,JSON.stringify({...receipt,revision:oldRevision,lockSha256:'5c179b2ea977401acd8f163bee501d743b6e5491b27d1721bf9e3c8ba908b779'}));
- fs.renameSync(root,old);
+ const {loc}=runtime(t),oldRevision='0.18.1-r1-5c179b2ea977';
+ const old=seedPriorRelease(loc,{version:'0.18.1',generation:'r1'});
  assert.equal(priorRuntimeDirectory(loc,oldRevision),old);
  assert.equal(priorRuntimeVersion(loc,oldRevision),'0.18.1');
  const brand=path.join(old,BRAND_SERVER_PATH),bytes=fs.readFileSync(brand);
