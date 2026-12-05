@@ -1,7 +1,7 @@
 {
   "name": "@woowtech/pi-paseo",
-  "version": "0.1.28",
-  "description": "Agent Connect for Pi Agent / Pi Web: connect woowtech smart, Apporo smart or Paseo to Claude Code, Codex and Pi.",
+  "version": "0.1.29-antigravity.0",
+  "description": "Agent Connect for Pi Agent / Pi Web with Claude Code, Codex, Pi and Antigravity diagnostics.",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -68,7 +68,8 @@
     "runtime/package.json",
     "runtime/package-lock.json",
     "runtime/better-paseo",
-    "docs/runtime-0175-candidate.md"
+    "docs/runtime-0175-candidate.md",
+    "docs/antigravity-research-zh-TW.md"
   ],
   "exports": {
     "./host-api": "./src/host-api.mjs"

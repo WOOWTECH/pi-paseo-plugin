@@ -59,6 +59,16 @@ export async function resolveProviderLaunchers(loc, { installMissing = false, en
       result[provider].startup = 'PROVIDER_INSTALL_FAILED';
     }
   }
+  // Antigravity is an optional, externally installed CLI. Never npm-install it
+  // or overwrite an existing Paseo provider override/account configuration.
+  const agy = discover('agy', providerEnv);
+  result.antigravity = agy ? await probe(agy, providerEnv, run) : { command: null, version: null, startup: 'missing' };
+  if (result.antigravity.startup === 'ready') {
+    const parts = result.antigravity.version.split('.').map(Number);
+    if (parts[0] < 1 || (parts[0] === 1 && (parts[1] < 5 || (parts[1] === 5 && parts[2] < 1)))) {
+      result.antigravity.startup = 'PROVIDER_VERSION_TOO_OLD';
+    }
+  }
   if (result.claude.startup === 'ready') {
     try {
       const gateway = await resolveClaudeGateway(loc, { env: providerEnv, run });

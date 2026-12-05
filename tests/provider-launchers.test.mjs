@@ -349,3 +349,21 @@ test('an existing broken private launcher is retained and arbitrary probe errors
   assert.equal(JSON.stringify(launchers).includes('PRIVATE_PROBE'), false);
   assert.equal(fs.readFileSync(command, 'utf8'), 'fixture launcher');
 });
+
+test('Antigravity discovery probes agy only and preserves all user provider settings', async t => {
+  const f = fixture(t); f.mounted('claude'); f.mounted('codex'); f.mounted('pi');
+  const agy = f.mounted('agy', '1.5.24');
+  const launchers = await f.resolve({ installMissing: true });
+  assert.deepEqual(launchers.antigravity, { command: agy, version: '1.5.24', startup: 'ready' });
+  const existing = { enabled: false, command: ['/custom/agy', 'acp'], env: { CUSTOM: 'keep' }, options: { custom: true } };
+  assert.deepEqual(configureProviders({ antigravity: existing }, launchers, f.loc, f.env).antigravity, existing);
+  assert.equal(f.calls.some(c => c.command === f.npm), false);
+  assert.ok(f.calls.some(c => c.command === agy && c.args.join(' ') === '--version'));
+});
+test('missing or old agy is diagnostic only and is never automatically installed', async t => {
+  const f = fixture(t); f.mounted('claude'); f.mounted('codex'); f.mounted('pi');
+  assert.equal((await f.resolve({ installMissing: true })).antigravity.startup, 'missing');
+  f.mounted('agy', '1.5.0');
+  assert.equal((await f.resolve({ installMissing: true })).antigravity.startup, 'PROVIDER_VERSION_TOO_OLD');
+  assert.equal(f.calls.some(c => c.command === f.npm), false);
+});
