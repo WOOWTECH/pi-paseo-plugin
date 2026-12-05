@@ -68,3 +68,9 @@ keychain；不能保證憑證永不更新。隔離假 HOME 測試已驗證設定
 候選只修改 `pi-paseo-plugin` 的 host API／Pi Web adapter，沒有升級 Paseo daemon 或修改其內建 provider。原生版 Omnigent `0.3.43` 的 `combined.adapter-meta.json` 固定 Agent Connect `0.1.28` 和舊 adapter hash；本候選是另一版本及新 hash，**不能直接塞進既有原生包**。整合方必須協同更新 Omnigent 的 combined adapter、版本／hash pin、原生 prebuilt binding 與測試後，才能建構候選；保留舊 runtime 與明確回退路徑。其他 Smart 前端是否顯示動態 provider、支援 ACP permission prompt 和模式選擇，也要各自驗收；Paseo daemon 版本本身不能證明前端支援。
 
 目前測試是隔離目錄中的 provider、ACP SDK、Pi Web route／狀態 UI 與測試替身；替身沒有 Google 登入、模型呼叫或真實外部工具。最終驗收至少需要：實際登入的 agy 1.5.1+、Gemini 模型清單、新回合及續聊、Default Allow/Deny（並核對未傳危險旗標）、選用 Full access 的明確行為、Pi bridge 無副作用工具與 skill、不同 HOME／session-home、workspace 和重啟後重載、目標 Web／手機客戶端。除明確授權的測試外不得改動既有使用者的登入或運行中的服務。
+
+隔離 `scripts/candidate.mjs` 保留既有 RC 版本檢查，並只額外允許精確版本
+`0.1.29-antigravity.0`。這個 credential-free smoke 不是實際 agy 驗收：若候選
+程序的 PATH 可執行 `agy`，`start` 會在探測 CLI 或啟動 daemon 前回報
+`CANDIDATE_AGY_ON_PATH`；`stop` 仍可執行。遇到此情況，請使用沒有 agy 的
+隔離環境執行 smoke，不必移動或修改使用者的 CLI。
