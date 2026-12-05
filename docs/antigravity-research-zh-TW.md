@@ -17,6 +17,52 @@ Paseo 0.18.1 的 `daemon.agentProfiles` 可定義 `provider: "antigravity"` 和 
 - Paseo daemon 由 Pi Web 的環境啟動，`HOME`、PATH 與 Pi data 遵照原本安裝模式；必須檢查 daemon 最終環境是否指向使用者的 agy 登入和 native wrapper。使用者自行完成官方 Google 登入，不能以登入檔存在就宣稱已驗證。
 - ACP 的 `session/new` 可傳 stdio MCP server，測試已核對轉換；這不證明 agy 實際已連上 Pi bridge 或能執行工具。native agy wrapper 可在啟動前以實際 HOME、工作區與適用的 gemini dir 呼叫 shared-runtime `sync-antigravity`。Omnigent 的 per-session `--gemini_dir` 與 Paseo 的一般 `agy acp` 路徑不同；不得裝兩套 Omnigent patch／wrapper。Pi skills、Pi global MCP、OAuth、權限與動態重載仍須在各目標環境以真正 agy 驗收。
 
+## 選用 session-home 作為 Antigravity 的 HOME
+
+原生 Pi Web／Paseo daemon 通常使用 `$PI_AGENT_HOME/home`；啟用
+`pi-agent-session-home` 後，Omnigent session 可以使用真人 HOME，但這不會改變
+Paseo daemon 的 HOME，也不保證 Agent Connect 已共享 Google 登入。此候選不會
+自動採用 `PI_AGENT_SESSION_HOME`，也不自動改寫既有 Antigravity provider。
+
+若使用者明確選擇讓 Agent Connect 的 Antigravity 以該 session HOME 執行，最小
+做法是使用 Paseo 0.18.1 既有的 provider 專屬 `env.HOME`。先停止 Agent Connect
+服務並結束相關對話，確認實際的 Paseo state 目錄及 session HOME；native 預設
+設定檔為 `$PI_AGENT_HOME/data/pi-paseo/daemon/config.json`，自訂
+`PI_PASEO_STATE_DIR` 或 Pi data 目錄時應以實際路徑為準。保護好原設定檔及其
+備份，因其中可能有其他敏感設定。將下列欄位**合併**進既有 JSON，HOME 必須是
+該使用者選擇的絕對路徑，不能寫入未展開的 shell 變數：
+
+```json
+{
+  "agents": {
+    "providers": {
+      "antigravity": {
+        "env": { "HOME": "/absolute/path/to/session-home" }
+      }
+    }
+  }
+}
+```
+
+保留其餘 provider、Antigravity 既有 `command`、`enabled`、`env` 與其他設定；
+若已有 `env.HOME`，它是使用者明確設定，先確認其用途，不要由安裝器自動覆蓋。
+重新啟動 Agent Connect 並開新對話後才測試；僅修改 HOME 不會安裝 agy、保證
+daemon PATH 可找到 wrapper、完成登入或證明模型可用。`agy` 必須在 provider
+實際 PATH 中可用，或沿用使用者既有的 command override。呼叫端提供的
+session 專屬環境也可能覆寫 provider 環境，應在該入口另外確認。
+
+要關閉此選項，停止服務及相關對話，移除自己新增的 Antigravity `env.HOME`
+欄位；若先前有明確 HOME override，改為還原原值。保留其他欄位，再重新啟動並
+以新對話驗證。已啟動的 provider 程序不會因編輯檔案立即改 HOME。這是明確
+手動選項，不是動態追蹤 session-home 的開關：session-home 變更或關閉時須自行
+重新檢查並移除／還原此欄位。
+
+這個設定不會複製或轉換憑證，也不改變其他 provider 或 daemon 的 HOME。啟用後
+真實 agy 及 native wrapper 仍可能依其自身行為讀寫該 HOME、Google 登入或系統
+keychain；不能保證憑證永不更新。隔離假 HOME 測試已驗證設定解析、子程序 HOME
+與移除後回退，並用上游 ACP provider 和 fake agy 測試傳遞；尚未測試真人 Google
+登入、macOS keychain 或完整 Agent Connect 實際對話。
+
 ## 相容及驗證
 
 候選只修改 `pi-paseo-plugin` 的 host API／Pi Web adapter，沒有升級 Paseo daemon 或修改其內建 provider。原生版 Omnigent `0.3.43` 的 `combined.adapter-meta.json` 固定 Agent Connect `0.1.28` 和舊 adapter hash；本候選是另一版本及新 hash，**不能直接塞進既有原生包**。整合方必須協同更新 Omnigent 的 combined adapter、版本／hash pin、原生 prebuilt binding 與測試後，才能建構候選；保留舊 runtime 與明確回退路徑。其他 Smart 前端是否顯示動態 provider、支援 ACP permission prompt 和模式選擇，也要各自驗收；Paseo daemon 版本本身不能證明前端支援。

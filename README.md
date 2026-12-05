@@ -1,6 +1,6 @@
 # Agent Connect
 
-`0.1.29-antigravity.0` 是未發布的研究候選，沿用 Paseo 0.18.1，新增 Antigravity 偵測及 Pi Web 顯示。上游 Paseo 的 Full access 預設、逐項許可、共用 MCP／skills、原生組合 patch 與未完成的真人驗收，見[候選研究](docs/antigravity-research-zh-TW.md)。
+`0.1.29-antigravity.0` 是未發布的研究候選，沿用 Paseo 0.18.1，新增 Antigravity 偵測及 Pi Web 顯示。上游 Paseo 的 Full access 預設、逐項許可、共用 MCP／skills、原生組合 patch、手動選用 session-home 與未完成的真人驗收，見[候選研究](docs/antigravity-research-zh-TW.md)。
 
 `0.1.28` 是 Paseo 0.18.1 的正式版（runtime revision `0.18.1-r1-5c179b2ea977`），固定官方 npm CLI／server 0.18.1。
 Agent Connect 的三個修補裡只有品牌識別換成 0.18.1 的雜湊；Tasks 註冊表與 PID 鎖的官方檔案和 0.17.5 逐位元組相同，停止流程的五個官方檔案也相同，所以停止預算不變。依賴樹除了 `@getpaseo/*` 之外維持 0.1.27 的版本。
