@@ -44,6 +44,11 @@ export async function resolveProviderLaunchers(loc, { installMissing = false, en
     const command = discover(provider, providerEnv) || discover(binary, providerEnv);
     if (command) { result[provider] = await probe(command, providerEnv, run); continue; }
     result[provider] = { command: null, version: null, startup: 'missing' };
+    if (provider === 'pi' && providerEnv.PI_PASEO_BLOCK_LEGACY_PI_INSTALL === '1') {
+      result[provider].startup = 'PI_LEGACY_INSTALL_BLOCKED';
+      result[provider].message = 'Pi was not found. Automatic installation of legacy Pi 1.0.0 is blocked; restore the native Pi wrapper or provide a trusted Pi CLI on PATH.';
+      continue;
+    }
     if (!installMissing) continue;
     const npm = discover('npm', providerEnv);
     if (!npm) { result[provider].startup = 'NPM_UNAVAILABLE'; continue; }

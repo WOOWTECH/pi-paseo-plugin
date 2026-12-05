@@ -21,6 +21,7 @@ import * as lifecycleTimeouts from '../src/lifecycle-timeouts.mjs';
 import * as realRuntime from '../src/runtime.mjs';
 import {healthReport} from '../src/health.mjs';
 import {singleFlight,createReadWindow} from '../src/single-flight.mjs';
+import {daemonLaunchEnvironment} from './fixtures/paseo-0.18.1/config/server/dist/server/server/config-environment.js';
 const require=createRequire(import.meta.url);
 // The real persisted-config modules (read path, normalization, strict schema) of both releases.
 const configCurrent=await loadPersistedConfig(layout.PASEO_VERSION),config0112=await loadPersistedConfig(layout.LEGACY_PASEO_VERSION);
@@ -48,7 +49,7 @@ function fixture(t, { platform = process.platform } = {}) {
  const bootId='11111111-1111-1111-1111-111111111111',processes=new Map(),selfPid=899999;let nextPid=900000,starts=0,stops=0,allowStop=false,protectedOffers=false,emptyPidReads=0;const hooks={};
  // Which release supplied each upstream module or CLI call: <runtimeDir>/releases/<revision>.
  const releaseOf=file=>String(fileURLToPath(new URL(String(file),'file:///'))).split('/node_modules/@getpaseo/')[0];
- const used={modules:[],cli:[],stoppedVia:null};
+ const used={modules:[],cli:[],launcherFlags:[],childFlags:[],stoppedVia:null};
  // Stops follow what Paseo 0.17.4 does (tests/helpers/upstream-stop.mjs): a fake clock, the PID lock released before
  // the terminal cleanup, upstream's error classes. `stopScenario` says how the next stop goes; every signal is recorded.
  const clock={now:1_000_000},signalsSent=[],pluginSignals=[];let scenario={},processTableResult={checked:false},removal=null;
@@ -110,8 +111,8 @@ function fixture(t, { platform = process.platform } = {}) {
   if(spec==='./lifecycle-timeouts.mjs')return lifecycleTimeouts;
   if(spec==='./host-checks.mjs')return {checkProcessTable:async()=>processTableResult};
   if(spec==='./single-flight.mjs')return {singleFlight,daemonStatusWindow:createReadWindow()};
-  if(spec==='./provider-launchers.mjs')return {resolveProviderLaunchers:async()=>({}),configureProviders:previous=>previous||{}};
-  if(spec==='./process.mjs')return {findExecutable:()=>assert.fail('No npm install'),runProcess:async(_cmd,args,options)=>{if(args.length===2&&args[1]==='--version'){assert.equal(releaseOf(args[0]),root);return layout.PASEO_VERSION;}used.cli.push({release:releaseOf(args[0]),command:args.slice(4).join(' ')});if(args.includes('pair')){const target=connectionTargets.connectionTarget(connectionTargets.connectionPreferences(loc).target);const hash='#offer='+Buffer.from(JSON.stringify({v:2,serverId:'srv_fixture12345',daemonPublicKeyB64:'public-key',relay:{endpoint:target.relayEndpoint,useTls:true},...(protectedOffers?{minimumSecurityMode:'protected'}:{})})).toString('base64url');return JSON.stringify({url:target.appUrl+'/'+hash,relayEnabled:true});}assert.ok(args.includes('start'));starts++;publish();return '{}';}};
+  if(spec==='./provider-launchers.mjs')return {resolveProviderLaunchers:async(_loc,options)=>{used.launcherFlags.push(options.env.PI_PASEO_BLOCK_LEGACY_PI_INSTALL);return {};},configureProviders:previous=>previous||{}};
+  if(spec==='./process.mjs')return {findExecutable:()=>assert.fail('No npm install'),runProcess:async(_cmd,args,options)=>{if(args.length===2&&args[1]==='--version'){assert.equal(releaseOf(args[0]),root);return layout.PASEO_VERSION;}used.cli.push({release:releaseOf(args[0]),command:args.slice(4).join(' ')});if(args.includes('pair')){const target=connectionTargets.connectionTarget(connectionTargets.connectionPreferences(loc).target);const hash='#offer='+Buffer.from(JSON.stringify({v:2,serverId:'srv_fixture12345',daemonPublicKeyB64:'public-key',relay:{endpoint:target.relayEndpoint,useTls:true},...(protectedOffers?{minimumSecurityMode:'protected'}:{})})).toString('base64url');return JSON.stringify({url:target.appUrl+'/'+hash,relayEnabled:true});}assert.ok(args.includes('start'));if(options.env.PI_PASEO_BLOCK_LEGACY_PI_INSTALL==='1'){const daemonEnv=daemonLaunchEnvironment({env:options.env,home:loc.paseoHome,mode:'managed',platform:'linux'});const child=spawnSync(process.execPath,['-e','process.stdout.write(process.env.PI_PASEO_BLOCK_LEGACY_PI_INSTALL || "missing")'],{env:daemonEnv,encoding:'utf8',timeout:5000});assert.equal(child.status,0,child.stderr);used.childFlags.push(child.stdout);}starts++;publish();return '{}';}};
   if(/\/node_modules\/@getpaseo\//.test(spec))used.modules.push({release:releaseOf(spec),module:spec.slice(spec.lastIndexOf('/')+1)});
   if(spec.endsWith('/daemon-instance.js'))return {readDaemonInstance:async()=>{const lock=loadInstance();hooks.read?.();return lock&&(processes.has(lock.pid)||state.processIdentity(lock.pid))?lock:null;},stopDaemonInstance:(home,options)=>{used.stoppedVia=releaseOf(spec);return upstream.stopDaemonInstance(home,options);}};
   if(spec.endsWith('/dist/utils/client.js'))return {connectToDaemon:async()=>client};
@@ -136,6 +137,17 @@ test('healthy adoption records private birth proof with official0644 PID file; s
  assert.equal((await f.runtime.activate()).daemon.reachable,true);
  assert.equal(fs.statSync(f.proofFile).mode&0o777,0o600);
  const proof=JSON.parse(fs.readFileSync(f.proofFile));assert.equal(proof.installationId,f.installation);assert.equal(proof.lock.pid,f.initial.pid);assert.equal(proof.process.startTicks,String(f.initial.pid));assert.equal(f.starts(),0);f.keep();
+});
+
+test('native fallback policy reaches provider resolution and the daemon-start child environment',async t=>{
+ const saved=process.env.PI_PASEO_BLOCK_LEGACY_PI_INSTALL;
+ process.env.PI_PASEO_BLOCK_LEGACY_PI_INSTALL='1';
+ t.after(()=>{if(saved===undefined)delete process.env.PI_PASEO_BLOCK_LEGACY_PI_INSTALL;else process.env.PI_PASEO_BLOCK_LEGACY_PI_INSTALL=saved;});
+ const f=fixture(t);f.processes.delete(f.initial.pid);fs.unlinkSync(f.pidFile);
+ const result=await f.runtime.activate();
+ assert.equal(result.daemon.reachable,true);assert.equal(f.starts(),1);
+ assert.deepEqual(f.used.launcherFlags,['1']);assert.deepEqual(f.used.childFlags,['1']);
+ assert.ok(f.used.cli.some(c=>c.command.startsWith('daemon start')));
 });
 
 test('healthy registered daemon then same-kernel PID reuse recovers once without signaling foreign process',async t=>{

@@ -211,6 +211,8 @@ node bin/cli.mjs stop
 
 預設狀態放在 `$PI_CODING_AGENT_DIR/pi-paseo/`，未設定時使用 `~/.pi/agent/pi-paseo/`；Paseo 自有 home 位於該狀態目錄的 `daemon/`。runtime 使用 lockfile 雜湊識別獨立版本，不覆寫正在使用的舊依賴；更新後若 daemon 尚在使用舊版本，需停止後啟動或透過既有容器服務重啟。新版本健康啟動後，不再需要的舊版本目錄依「磁碟空間與舊版本目錄」的規則清理。套件與整合層放在 `~/.local/share/pi-paseo/`。provider 的 HOME 和 Pi data directory 沿用原環境。
 
+設定 `PI_PASEO_BLOCK_LEGACY_PI_INSTALL=1` 後，找不到 Pi 時不會自動安裝舊版 Pi 1.0.0；`diagnose` 的 Pi `launcher.startup` 會顯示 `PI_LEGACY_INSTALL_BLOCKED` 並附修復提示。請恢復原生 Pi wrapper 或在 PATH 提供可信的 Pi CLI，再重新診斷。這不檢查既有 Pi 的依賴安全性，不影響其他 provider；未設旗標的非 native 環境保留原本的安裝行為。環境變數不會回溯修改已執行程序，須在新啟動的 host 環境生效。
+
 daemon 預設只監聽 loopback 的 6769 埠，埠被占用時選擇其他可用埠。relay 配對不需要對外開啟容器埠。背景 supervisor 每 15 秒只讀 PID 鎖與 `/proc` 的程序 metadata，故障時恢復插件服務；它不向 daemon 查狀態，因為 Paseo 每回答一次狀態查詢，就對每個啟用的 provider 執行一次 `--version`（4 核 H618 上，原本的 15 秒輪詢約佔閒置 CPU 的六成）。這不會週期性呼叫模型。Pi 的 `models.json` 或 `settings.json` 在 daemon 建好 Pi 模型清單之後有變動時，supervisor 會請 daemon 重建一次 Pi 清單（每次變動只試一次，失敗也不重試）；`models pi` 讀取前也做同樣的檢查。Pi Web 整合層在重啟後恢復 supervisor。
 
 `state.json` 僅保存白名單狀態；配對資訊放在 mode 0600 的專用檔案，設定頁回應使用 `no-store`。舊版、其他使用者或未標記的 Paseo home 不接管。既有初始化對話資料會保留，但插件不再建立或開啟它。
