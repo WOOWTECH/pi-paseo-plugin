@@ -1,5 +1,7 @@
 # Agent Connect
 
+`0.1.29-antigravity.0` 是未發布的研究候選，沿用 Paseo 0.18.1，新增 Antigravity 偵測及 Pi Web 顯示。上游 Paseo 的 Full access 預設、逐項許可、共用 MCP／skills、原生組合 patch、手動選用 session-home 與未完成的真人驗收，見[候選研究](docs/antigravity-research-zh-TW.md)。
+
 `0.1.28` 是 Paseo 0.18.1 的正式版（runtime revision `0.18.1-r1-5c179b2ea977`），固定官方 npm CLI／server 0.18.1。
 Agent Connect 的三個修補裡只有品牌識別換成 0.18.1 的雜湊；Tasks 註冊表與 PID 鎖的官方檔案和 0.17.5 逐位元組相同，停止流程的五個官方檔案也相同，所以停止預算不變。依賴樹除了 `@getpaseo/*` 之外維持 0.1.27 的版本。
 修正 [#29](https://github.com/WOOWTECH/pi-paseo-plugin/issues/29)：從 0.1.4–0.1.23（Paseo 0.11.2）升級時，從沒開過的 Paseo 會被打開；現在沿用舊版記在 `state.json` 的關閉，明確啟用時才開。
@@ -208,6 +210,8 @@ node bin/cli.mjs stop
 ## 資料與生命週期
 
 預設狀態放在 `$PI_CODING_AGENT_DIR/pi-paseo/`，未設定時使用 `~/.pi/agent/pi-paseo/`；Paseo 自有 home 位於該狀態目錄的 `daemon/`。runtime 使用 lockfile 雜湊識別獨立版本，不覆寫正在使用的舊依賴；更新後若 daemon 尚在使用舊版本，需停止後啟動或透過既有容器服務重啟。新版本健康啟動後，不再需要的舊版本目錄依「磁碟空間與舊版本目錄」的規則清理。套件與整合層放在 `~/.local/share/pi-paseo/`。provider 的 HOME 和 Pi data directory 沿用原環境。
+
+設定 `PI_PASEO_BLOCK_LEGACY_PI_INSTALL=1` 後，找不到 Pi 時不會自動安裝舊版 Pi 1.0.0；`diagnose` 的 Pi `launcher.startup` 會顯示 `PI_LEGACY_INSTALL_BLOCKED` 並附修復提示。請恢復原生 Pi wrapper 或在 PATH 提供可信的 Pi CLI，再重新診斷。這不檢查既有 Pi 的依賴安全性，不影響其他 provider；未設旗標的非 native 環境保留原本的安裝行為。環境變數不會回溯修改已執行程序，須在新啟動的 host 環境生效。
 
 daemon 預設只監聽 loopback 的 6769 埠，埠被占用時選擇其他可用埠。relay 配對不需要對外開啟容器埠。背景 supervisor 每 15 秒只讀 PID 鎖與 `/proc` 的程序 metadata，故障時恢復插件服務；它不向 daemon 查狀態，因為 Paseo 每回答一次狀態查詢，就對每個啟用的 provider 執行一次 `--version`（4 核 H618 上，原本的 15 秒輪詢約佔閒置 CPU 的六成）。這不會週期性呼叫模型。Pi 的 `models.json` 或 `settings.json` 在 daemon 建好 Pi 模型清單之後有變動時，supervisor 會請 daemon 重建一次 Pi 清單（每次變動只試一次，失敗也不重試）；`models pi` 讀取前也做同樣的檢查。Pi Web 整合層在重啟後恢復 supervisor。
 

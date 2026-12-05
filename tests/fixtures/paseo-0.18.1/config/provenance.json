@@ -1,6 +1,6 @@
 {
-  "purpose": "Offline tests of exact Paseo 0.18.1 persisted-config code; not included in the npm package",
-  "contents": "Static import closure of @getpaseo/server/dist/server/server/persisted-config.js, copied byte-for-byte from the unpatched npm tarballs of @getpaseo/server and @getpaseo/protocol 0.18.1; package integrity values are from runtime/package-lock.json.",
+  "purpose": "Offline tests of exact Paseo 0.18.1 persisted-config and daemon launch environment code; not included in the npm package",
+  "contents": "Static import closure of @getpaseo/server/dist/server/server/persisted-config.js and config-environment.js, copied byte-for-byte from the unpatched npm tarballs of @getpaseo/server and @getpaseo/protocol 0.18.1; package integrity values are from runtime/package-lock.json.",
   "packages": {
     "@getpaseo/server": {
       "version": "0.18.1",
@@ -28,6 +28,7 @@
     "protocol/dist/provider-manifest.js": "abbf2a1ebf85c6cc57d0720f4526e4812248bdf783decc23402d006d5ba1e2b1",
     "protocol/dist/terminal-profile.js": "6d9844f791ad63f39df9799eaf81e08059dcd070c0f3477dc5c94232cd4056e2",
     "server/dist/server/server/paseo-env.js": "4a12bf1097826d84bb9a3a7c524a5337311c248568660408c4b30c3bfbc0b9bf",
+    "server/dist/server/server/config-environment.js": "a49bd761b50b2060ecd8d92cf7d6c93974c1430f89516f6d9c2e9f2f5da34be5",
     "server/dist/server/utils/spawn.js": "d06337802c46d34adc595241c0d47f0d8c1f70d1549a7ae740f4e0dacfb2cf78",
     "server/dist/server/executable-resolution/executable-resolution.js": "2f0221cd08cd227bd60939ceb430ea650a993d623154a5ca4947815becbdd9de",
     "server/dist/server/executable-resolution/windows.js": "0354a76c0c2db4285858d6f2944cbc1bc2f271a3468d2066ab566b20bdcfd042",

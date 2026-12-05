@@ -112,6 +112,55 @@ test('missing Pi installs the pinned package without altering mounted Claude or 
   assert.equal(launchers.pi.command, path.join(f.prefix, 'node_modules/.bin/pi'));
 });
 
+test('opt-in policy blocks only missing Pi installation and reports an actionable diagnostic', async t => {
+  const f = fixture(t); f.env.PI_PASEO_BLOCK_LEGACY_PI_INSTALL = '1';
+  const diagnostic = await f.resolve();
+  assert.equal(diagnostic.pi.startup, 'PI_LEGACY_INSTALL_BLOCKED');
+  assert.match(diagnostic.pi.message, /legacy Pi 1\.0\.0.*native Pi wrapper.*PATH/);
+  assert.equal(fs.existsSync(f.prefix), false);
+  const launchers = await f.resolve({ installMissing: true });
+  assert.equal(launchers.pi.startup, 'PI_LEGACY_INSTALL_BLOCKED');
+  assert.equal(launchers.pi.command, null);
+  assert.equal(launchers.claude.startup, 'ready');
+  assert.equal(launchers.codex.startup, 'ready');
+  const installs = f.calls.filter(c => c.command === f.npm);
+  assert.equal(installs.length, 2);
+  assert.equal(installs.some(c => c.args.includes('@earendil-works/pi-coding-agent@1.0.0')), false);
+  assert.equal(configureProviders({}, launchers, f.loc, f.env).pi.enabled, false);
+});
+
+test('opt-in policy preserves an existing valid or broken Pi launcher without replacement', async t => {
+  for (const broken of [false, true]) {
+    const f = fixture(t); f.env.PI_PASEO_BLOCK_LEGACY_PI_INSTALL = '1';
+    f.mounted('claude'); f.mounted('codex'); const pi = f.mounted('pi', '1.4.0');
+    if (broken) f.failures.set(pi, Object.assign(new Error('fixture'), { code: 'COMMAND_FAILED' }));
+    const launchers = await f.resolve({ installMissing: true });
+    assert.equal(launchers.pi.command, pi);
+    assert.equal(launchers.pi.startup, broken ? 'COMMAND_FAILED' : 'ready');
+    assert.equal(f.calls.some(c => c.command === f.npm), false);
+  }
+});
+
+test('opt-in policy preserves an existing private-prefix Pi launcher', async t => {
+  const f = fixture(t); f.env.PI_PASEO_BLOCK_LEGACY_PI_INSTALL = '1';
+  f.mounted('claude'); f.mounted('codex');
+  const pi = f.launcher(path.join(f.prefix, 'node_modules/.bin/pi'), '1.0.0');
+  const launchers = await f.resolve({ installMissing: true });
+  assert.equal(launchers.pi.command, pi);
+  assert.equal(launchers.pi.startup, 'ready');
+  assert.equal(f.calls.some(c => c.command === f.npm), false);
+});
+
+test('only the exact value 1 opts in to blocking missing Pi installation', async t => {
+  for (const value of ['0', 'true', '']) {
+    const f = fixture(t); f.env.PI_PASEO_BLOCK_LEGACY_PI_INSTALL = value;
+    f.mounted('claude'); f.mounted('codex');
+    const launchers = await f.resolve({ installMissing: true });
+    assert.equal(launchers.pi.startup, 'ready');
+    assert.equal(f.calls.filter(c => c.command === f.npm).length, 1);
+  }
+});
+
 test('a broken mounted launcher is reported safely and never replaced with an npm copy', async t => {
   const f = fixture(t); const claude = f.mounted('claude'); f.mounted('codex'); f.mounted('pi');
   f.failures.set(claude, Object.assign(new Error('PRIVATE_SUBPROCESS_OUTPUT'), { code: 'COMMAND_FAILED', stderr: 'PRIVATE_SUBPROCESS_OUTPUT' }));
@@ -335,6 +384,13 @@ test('runtime applies new private commands with the official reload API and repo
   assert.equal(state.providerReloadPending, null);
   assert.equal(state.phase, 'running');
   assert.equal(f.calls.filter(c => c.command === f.npm).length, 2);
+  f.env.PI_PASEO_BLOCK_LEGACY_PI_INSTALL = '1';
+  f.commands.delete('pi'); fs.unlinkSync(pi);
+  const blocked = (await runtime.diagnose()).providers.find(p => p.provider === 'pi').launcher;
+  assert.equal(blocked.startup, 'PI_LEGACY_INSTALL_BLOCKED');
+  assert.match(blocked.message, /legacy Pi 1\.0\.0/);
+  assert.equal(state.lastDiagnostic.providers.find(p => p.provider === 'pi').startup, 'PI_LEGACY_INSTALL_BLOCKED');
+  assert.equal(f.calls.filter(c => c.command === f.npm).length, 2);
 });
 
 
@@ -348,4 +404,22 @@ test('an existing broken private launcher is retained and arbitrary probe errors
   assert.equal(f.calls.some(c => c.command === f.npm), false);
   assert.equal(JSON.stringify(launchers).includes('PRIVATE_PROBE'), false);
   assert.equal(fs.readFileSync(command, 'utf8'), 'fixture launcher');
+});
+
+test('Antigravity discovery probes agy only and preserves all user provider settings', async t => {
+  const f = fixture(t); f.mounted('claude'); f.mounted('codex'); f.mounted('pi');
+  const agy = f.mounted('agy', '1.5.24');
+  const launchers = await f.resolve({ installMissing: true });
+  assert.deepEqual(launchers.antigravity, { command: agy, version: '1.5.24', startup: 'ready' });
+  const existing = { enabled: false, command: ['/custom/agy', 'acp'], env: { CUSTOM: 'keep' }, options: { custom: true } };
+  assert.deepEqual(configureProviders({ antigravity: existing }, launchers, f.loc, f.env).antigravity, existing);
+  assert.equal(f.calls.some(c => c.command === f.npm), false);
+  assert.ok(f.calls.some(c => c.command === agy && c.args.join(' ') === '--version'));
+});
+test('missing or old agy is diagnostic only and is never automatically installed', async t => {
+  const f = fixture(t); f.mounted('claude'); f.mounted('codex'); f.mounted('pi');
+  assert.equal((await f.resolve({ installMissing: true })).antigravity.startup, 'missing');
+  f.mounted('agy', '1.5.0');
+  assert.equal((await f.resolve({ installMissing: true })).antigravity.startup, 'PROVIDER_VERSION_TOO_OLD');
+  assert.equal(f.calls.some(c => c.command === f.npm), false);
 });

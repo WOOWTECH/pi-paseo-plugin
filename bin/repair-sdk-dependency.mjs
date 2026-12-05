@@ -58,10 +58,16 @@ export function repairSdkDependency(root=path.resolve(path.dirname(fileURLToPath
   path.dirname(minimatchRequire.resolve('brace-expansion/package.json')),'brace-expansion','5.0.9','5.0.12',sdk);
  replaceNestedDependency(path.dirname(require.resolve('undici/package.json')),
   path.dirname(sdkRequire.resolve('undici/package.json')),'undici','8.10.2','8.12.3',sdk);
- // minimatch 11.0.1 fixes GHSA-g3hv-75wg-m249; Pi 1.5 and later ship a fixed release.
+ // Pi's shrinkwrap can override the consumer lock at install time. Repair only
+ // when this root supplies the pinned replacements; other hosts need their own pins.
  // Only a root that pins the fix can supply it, and the Pi Web host adapter does not yet.
  if(readJson(path.join(path.resolve(root),'package.json')).dependencies?.minimatch)
   replaceNestedDependency(path.dirname(require.resolve('minimatch/package.json')),
-   path.dirname(sdkRequire.resolve('minimatch/package.json')),'minimatch','10.2.6','11.0.1',sdk,version=>atLeast(version,'11.0.1'));
+   path.dirname(sdkRequire.resolve('minimatch/package.json')),'minimatch','10.2.6','11.0.10',sdk,version=>atLeast(version,'11.0.8'));
+ for(const [name,unsafe,safe] of [['cross-spawn','7.0.6','7.1.2'],['ws','8.21.0','8.23.1']]) {
+  if(readJson(path.join(path.resolve(root),'package.json')).dependencies?.[name])
+   replaceNestedDependency(path.dirname(require.resolve(`${name}/package.json`)),
+    path.dirname(sdkRequire.resolve(`${name}/package.json`)),name,unsafe,safe,sdk);
+ }
  return {patched:true};
 }

@@ -3,6 +3,8 @@
 // 1.3 GB), starts real daemons and takes minutes.
 //
 //   PI_PASEO_UPGRADE_SMOKE=1 node scripts/verify-upgrade.mjs [all|upgrade|legacy|fresh]
+// To exercise 0.1.28's 0.18.1 runtime against a different current lock:
+//   PI_PASEO_UPGRADE_SMOKE=1 PI_PASEO_UPGRADE_OLD_REF=5f93b865a63a64bbacbdd9a0401c96575d726111 node scripts/verify-upgrade.mjs upgrade
 //
 // Skipped (exit 0) unless PI_PASEO_UPGRADE_SMOKE=1, and on anything but Linux. It needs git with the old plugin's
 // commit (PI_PASEO_UPGRADE_OLD_REF, default 053a39a = Agent Connect 0.1.27 / Paseo 0.17.5-r4; `legacy` pins 23026e2 = 0.1.26 / 0.17.4-r2), tar, npm and
@@ -41,6 +43,9 @@ const repoRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const self=fileURLToPath(import.meta.url);
 const DEFAULT_OLD_REF='053a39a7b72e83787a419b97206adc34f45e35bb';
 const LEGACY_OLD_REF='23026e2442403ddee8df9f764ded6ea1a75b121e';
+// Agent Connect 0.1.28; select it with PI_PASEO_UPGRADE_OLD_REF to exercise
+// same-Paseo-version upgrades when this checkout has a different runtime lock.
+const OLD_0181_REF='5f93b865a63a64bbacbdd9a0401c96575d726111';
 const OLD_REF=process.env.PI_PASEO_UPGRADE_OLD_REF||DEFAULT_OLD_REF,DEFAULT_OLD=!process.env.PI_PASEO_UPGRADE_OLD_REF;
 // A commit, tag or branch name: it is passed to git archive, so it may not start like an option.
 const OLD_REF_VALID=/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/.test(OLD_REF);
@@ -99,6 +104,7 @@ async function phaseOld(oldRoot,factsFile) {
  const load=loadIn(oldRoot),state=await load('src/state.mjs'),layout=await load('src/runtime-layout.mjs'),runtime=await load('src/runtime.mjs');
  const version=readJson(path.join(oldRoot,'package.json')).version;
  check(!DEFAULT_OLD||(version===OLD_VERSION&&layout.RUNTIME_REVISION===OLD_REVISION),`old plugin ${version} ${layout.RUNTIME_REVISION}`);
+ if(process.env.PI_PASEO_UPGRADE_OLD_REF===OLD_0181_REF)check(version==='0.1.28'&&layout.RUNTIME_REVISION==='0.18.1-r1-5c179b2ea977','exact published 0.1.28 runtime');
  const loc=state.locations(),started=Date.now();
  const first=await runtime.activate();
  check(first.phase==='running'&&first.daemon.reachable===true,'old daemon running: '+first.phase+' '+first.diagnosticCode);
@@ -112,7 +118,7 @@ async function phaseOld(oldRoot,factsFile) {
  let workspaceId,tasksEntry;
  try {
   workspaceId=(await client.createWorkspace({source:{kind:'directory',path:project}})).workspace?.id;
-  if(['0.17.4','0.17.5'].includes(first.version))tasksEntry=await client.invokePluginRpc('better-paseo','tasks.dismiss-error',{agentId:'owned-upgrade-fixture',error:'isolated upgrade fixture'});
+  if(['0.17.4','0.17.5','0.18.1'].includes(first.version))tasksEntry=await client.invokePluginRpc('better-paseo','tasks.dismiss-error',{agentId:'owned-upgrade-fixture',error:'isolated upgrade fixture'});
  }finally{await client.close().catch(()=>{});}
  check(typeof workspaceId==='string'&&workspaceId.length>0,'workspace created on the old daemon');
  const pairing=await runtime.pair();check(new URL(pairing.url).origin==='https://app.paseo.sh','old pairing origin');
@@ -144,6 +150,7 @@ async function phaseNewSteps(mode,factsFile,marker,moduleLog) {
  const loc=state.locations(),facts=mode==='upgrade'?readJson(factsFile):null,current=layout.runtimeDirectory(loc),releases=path.join(loc.runtimeDir,'releases');
  const releaseNames=()=>fs.existsSync(releases)?fs.readdirSync(releases).sort():[];
  if(facts){
+  check(facts.oldRevision!==layout.RUNTIME_REVISION,'upgrade fixture needs different old and new runtime revisions');
   check(alive(facts.oldPid)&&revisionOf(facts.oldPid)===facts.oldRevision,'the old daemon is running before the upgrade');
   // A throwaway older release with a valid receipt: pruning may remove it only behind a healthy start from this release.
   const ancient='0.10.0-r1-0123456789ab',root=path.join(releases,ancient);
@@ -256,7 +263,7 @@ async function phaseNewSteps(mode,factsFile,marker,moduleLog) {
 /** Return the same isolated home to its supported previous runtime; no settings or identity backup is restored over it. */
 async function phaseRollback(oldRoot,factsFile) {
  const facts=readJson(factsFile);
- if(!['0.17.4','0.17.5'].includes(facts.oldPaseo)){log('rollback.skipped',{reason:'unsupported rollback version'});return;}
+ if(!['0.17.4','0.17.5','0.18.1'].includes(facts.oldPaseo)){log('rollback.skipped',{reason:'unsupported rollback version'});return;}
  const load=loadIn(oldRoot),state=await load('src/state.mjs'),runtime=await load('src/runtime.mjs');
  const loc=state.locations();
  if(facts.oldPaseo==='0.17.4')check(!readJson(path.join(loc.paseoHome,'config.json')).daemon.listen.includes(','),'restore single-listener config before a 0.17.4 rollback');
