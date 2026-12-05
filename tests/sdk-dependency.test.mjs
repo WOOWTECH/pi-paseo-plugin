@@ -23,16 +23,16 @@ function fixture(t,version='5.0.9') {
  fs.writeFileSync(path.join(minimatch,'package.json'),'{"main":"index.cjs"}');fs.writeFileSync(path.join(minimatch,'index.cjs'),'exports.braceExpand=require("brace-expansion").expand;');
  return {root,target,source,targetUndici,sourceUndici,sdk,minimatch};
 }
-// The plugin pins minimatch 11.0.1 beside Pi 1.0.0's private 10.2.6. With `nested`, npm put the
+// The plugin pins minimatch 11.0.10 beside Pi 1.0.0's private 10.2.6. With `nested`, npm put the
 // plugin's copy and its new dependency under the plugin, below a consumer that holds the SDK.
 function minimatchFixture(t,{sdkVersion='10.2.6',nested=false}={}) {
  const f=fixture(t),plugin=nested?path.join(f.root,'node_modules/@woowtech/pi-paseo'):f.root;
- write(path.join(plugin,'package.json'),{name:'@woowtech/pi-paseo',dependencies:{minimatch:'11.0.1'}});
+ write(path.join(plugin,'package.json'),{name:'@woowtech/pi-paseo',dependencies:{minimatch:'11.0.10'}});
  write(path.join(f.minimatch,'package.json'),{name:'minimatch',version:sdkVersion,main:'index.cjs'});
  write(path.join(f.minimatch,'index.cjs'),`exports.version=${JSON.stringify(sdkVersion)};exports.braceExpand=require("brace-expansion").expand;`);
  const source=path.join(plugin,'node_modules/minimatch'),glob=path.join(plugin,'node_modules/@isaacs/nonrecursive-glob-match');
- write(path.join(source,'package.json'),{name:'minimatch',version:'11.0.1',main:'index.cjs',dependencies:{'@isaacs/nonrecursive-glob-match':'^1.0.1','brace-expansion':'^5.0.12'}});
- write(path.join(source,'index.cjs'),'const {Matcher}=require("@isaacs/nonrecursive-glob-match");exports.version="11.0.1";exports.braceExpand=require("brace-expansion").expand;exports.minimatch=(p,pattern)=>new Matcher(pattern).match(p);');
+ write(path.join(source,'package.json'),{name:'minimatch',version:'11.0.10',main:'index.cjs',dependencies:{'@isaacs/nonrecursive-glob-match':'^1.0.1','brace-expansion':'^5.0.12'}});
+ write(path.join(source,'index.cjs'),'const {Matcher}=require("@isaacs/nonrecursive-glob-match");exports.version="11.0.10";exports.braceExpand=require("brace-expansion").expand;exports.minimatch=(p,pattern)=>new Matcher(pattern).match(p);');
  write(path.join(glob,'package.json'),{name:'@isaacs/nonrecursive-glob-match',version:'1.1.0',main:'index.cjs'});
  write(path.join(glob,'index.cjs'),'exports.Matcher=class{constructor(p){this.p=p}match(s){return this.p==="*"||this.p===s}};');
  return {...f,plugin,glob};
@@ -70,10 +70,10 @@ test('a redirected repair target cannot replace external files',t=>{
  assert.throws(()=>repairSdkDependency(f.root),/SDK_PATCH_SOURCE_INVALID|SDK_PATCH_PATH_INVALID/);
  assert.equal(fs.lstatSync(f.target).isSymbolicLink(),true);
 });
-test('replaces the private minimatch 10 with the pinned 11.0.1, whose new dependency resolves from the SDK',t=>{
+test('replaces the private minimatch 10 with the pinned 11.0.10, whose new dependency resolves from the SDK',t=>{
  const f=minimatchFixture(t);assert.deepEqual(repairSdkDependency(f.plugin),{patched:true});
  const require=createRequire(path.join(f.sdk,'package.json')),minimatch=require('minimatch');
- assert.equal(minimatch.version,'11.0.1');assert.equal(versionAt(f.minimatch),'11.0.1');
+ assert.equal(minimatch.version,'11.0.10');assert.equal(versionAt(f.minimatch),'11.0.10');
  assert.equal(minimatch.minimatch('extensions/keep.ts','*'),true);assert.deepEqual(minimatch.braceExpand('{a,b}'),['a','b']);
  assert.deepEqual(repairSdkDependency(f.plugin),{patched:true});
  assert.deepEqual(fs.readdirSync(path.dirname(f.minimatch)).sort(),['brace-expansion','minimatch','undici']);
@@ -88,7 +88,7 @@ test('a minimatch whose dependency the SDK cannot load is not installed until np
  assert.equal(createRequire(path.join(f.sdk,'package.json'))('minimatch').minimatch('a','a'),true);
 });
 test('a later Pi with patched minimatch is kept and unknown minimatch versions fail closed',t=>{
- for(const [sdkVersion,error] of [['11.0.3',null],['12.0.0',null],['10.2.5',/SDK_DEPENDENCY_UNSUPPORTED/],['11.0.0',/SDK_DEPENDENCY_UNSUPPORTED/]]) {
+ for(const [sdkVersion,error] of [['11.0.9',null],['11.0.11',null],['11.0.3',/SDK_DEPENDENCY_UNSUPPORTED/],['12.0.0',null],['10.2.5',/SDK_DEPENDENCY_UNSUPPORTED/],['11.0.0',/SDK_DEPENDENCY_UNSUPPORTED/]]) {
   const f=minimatchFixture(t,{sdkVersion});
   if(error)assert.throws(()=>repairSdkDependency(f.plugin),error);else assert.deepEqual(repairSdkDependency(f.plugin),{patched:true});
   assert.equal(createRequire(path.join(f.sdk,'package.json'))('minimatch').version,sdkVersion);
@@ -104,11 +104,11 @@ test('the installed Pi SDK matches globs with the minimatch 11 that the lockfile
  const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
  const lock=JSON.parse(fs.readFileSync(path.join(repo,'package-lock.json'))).packages;
  const sdk=path.join(repo,'node_modules/@earendil-works/pi-coding-agent');
- for(const name of ['minimatch','brace-expansion','undici']) {
+ for(const name of ['minimatch','brace-expansion','undici','cross-spawn','ws']) {
   const key=`node_modules/@earendil-works/pi-coding-agent/node_modules/${name}`;
   assert.equal(versionAt(path.join(repo,key)),lock[key].version,key);
  }
- assert.equal(lock['node_modules/@earendil-works/pi-coding-agent/node_modules/minimatch'].version,'11.0.1');
+ assert.equal(lock['node_modules/@earendil-works/pi-coding-agent/node_modules/minimatch'].version,'11.0.10');
  const glob=createRequire(path.join(sdk,'node_modules/minimatch/package.json')).resolve('@isaacs/nonrecursive-glob-match');
  assert.equal(path.relative(path.join(repo,'node_modules/@isaacs/nonrecursive-glob-match'),glob).startsWith('..'),false);
  assert.equal(versionAt(path.join(repo,'node_modules/@isaacs/nonrecursive-glob-match')),lock['node_modules/@isaacs/nonrecursive-glob-match'].version);

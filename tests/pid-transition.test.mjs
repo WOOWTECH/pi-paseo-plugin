@@ -21,7 +21,7 @@ test('frozen official writer bytes patch deterministically and idempotently',()=
  const patched=patchPidLockSource(original);assert.equal(sha(patched),PATCHED_PID_LOCK_SHA256);
  assert.equal(patchPidLockSource(patched),patched);
  assert.throws(()=>patchPidLockSource(original+'\n'),{code:'PID_LOCK_SOURCE_MISMATCH'});
- assert.match(RUNTIME_REVISION,/^0\.18\.1-r1-5c179b2ea977$/);
+ assert.match(RUNTIME_REVISION,/^0\.18\.1-r1-0eab31a359a7$/);
 });
 test('the 0.11.2 writer is never patched for this release; its frozen constants still describe r3/r4',()=>{
  assert.throws(()=>patchPidLockSource(original0112),{code:'PID_LOCK_SOURCE_MISMATCH'});
@@ -92,8 +92,21 @@ test('official release/refresh missing home semantics do not create a directory'
 
 // Every 0.11.2 release an earlier Agent Connect shipped: r4 is what 0.1.18-0.1.23 run.
 const SHIPPED=[['r4',LOCK_0112_HONO],['r3',LOCK_0112_HONO],['r3',LOCK_0112],['r2',LOCK_0112]];
-test('prior revisions keep frozen 0.17.5-r4/r3/r2/r1, 0.17.4-r2/r1 and every shipped 0.11.2 release newest first',()=>{
- assert.deepEqual(PRIOR_RUNTIME_REVISIONS,['0.17.5-r4-8664f2c3f8f5','0.17.5-r3-8664f2c3f8f5','0.17.5-r2-8664f2c3f8f5','0.17.5-r1-8664f2c3f8f5','0.17.4-r2-a651f42711da','0.17.4-r1-a651f42711da',...SHIPPED.map(([generation,sha])=>`0.11.2-${generation}-${sha.slice(0,12)}`)]);
+test('prior revisions include the frozen 0.18.1 release and earlier releases newest first',()=>{
+ assert.deepEqual(PRIOR_RUNTIME_REVISIONS,['0.18.1-r1-5c179b2ea977','0.17.5-r4-8664f2c3f8f5','0.17.5-r3-8664f2c3f8f5','0.17.5-r2-8664f2c3f8f5','0.17.5-r1-8664f2c3f8f5','0.17.4-r2-a651f42711da','0.17.4-r1-a651f42711da',...SHIPPED.map(([generation,sha])=>`0.11.2-${generation}-${sha.slice(0,12)}`)]);
+});
+
+test('the previous 0.18.1 lock remains controllable only with its frozen receipt and patch bytes',t=>{
+ const {loc,root}=runtime(t);markRuntimeReady(loc);
+ const oldRevision='0.18.1-r1-5c179b2ea977',old=path.join(loc.runtimeDir,'releases',oldRevision);
+ const receiptFile=path.join(root,'.pi-paseo-runtime.json'),receipt=JSON.parse(fs.readFileSync(receiptFile));
+ fs.writeFileSync(receiptFile,JSON.stringify({...receipt,revision:oldRevision,lockSha256:'5c179b2ea977401acd8f163bee501d743b6e5491b27d1721bf9e3c8ba908b779'}));
+ fs.renameSync(root,old);
+ assert.equal(priorRuntimeDirectory(loc,oldRevision),old);
+ assert.equal(priorRuntimeVersion(loc,oldRevision),'0.18.1');
+ const brand=path.join(old,BRAND_SERVER_PATH),bytes=fs.readFileSync(brand);
+ fs.appendFileSync(brand,'tampered');assert.equal(priorRuntimeDirectory(loc,oldRevision),null);
+ fs.writeFileSync(brand,bytes);assert.equal(priorRuntimeDirectory(loc,oldRevision),old);
 });
 
 test('the exact 0.17.5-r4 payload of Agent Connect 0.1.27 stays frozen for control, rollback, and tamper refusal',t=>{
