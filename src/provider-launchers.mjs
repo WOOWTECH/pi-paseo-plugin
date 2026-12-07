@@ -44,6 +44,11 @@ export async function resolveProviderLaunchers(loc, { installMissing = false, en
     const command = discover(provider, providerEnv) || discover(binary, providerEnv);
     if (command) { result[provider] = await probe(command, providerEnv, run); continue; }
     result[provider] = { command: null, version: null, startup: 'missing' };
+    if (provider === 'pi' && providerEnv.PI_PASEO_BLOCK_LEGACY_PI_INSTALL === '1') {
+      result[provider].startup = 'PI_LEGACY_INSTALL_BLOCKED';
+      result[provider].message = 'Pi was not found. Automatic installation of legacy Pi 1.0.0 is blocked; restore the native Pi wrapper or provide a trusted Pi CLI on PATH.';
+      continue;
+    }
     if (!installMissing) continue;
     const npm = discover('npm', providerEnv);
     if (!npm) { result[provider].startup = 'NPM_UNAVAILABLE'; continue; }
@@ -57,6 +62,16 @@ export async function resolveProviderLaunchers(loc, { installMissing = false, en
     } catch {
       // npm stderr and even an arbitrary error.code can contain account information.
       result[provider].startup = 'PROVIDER_INSTALL_FAILED';
+    }
+  }
+  // Antigravity is an optional, externally installed CLI. Never npm-install it
+  // or overwrite an existing Paseo provider override/account configuration.
+  const agy = discover('agy', providerEnv);
+  result.antigravity = agy ? await probe(agy, providerEnv, run) : { command: null, version: null, startup: 'missing' };
+  if (result.antigravity.startup === 'ready') {
+    const parts = result.antigravity.version.split('.').map(Number);
+    if (parts[0] < 1 || (parts[0] === 1 && (parts[1] < 5 || (parts[1] === 5 && parts[2] < 1)))) {
+      result.antigravity.startup = 'PROVIDER_VERSION_TOO_OLD';
     }
   }
   if (result.claude.startup === 'ready') {

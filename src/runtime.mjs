@@ -20,7 +20,16 @@ import { connectionPreferences, connectionTarget, targetEnvironment, targetConfi
 import { checkProcessTable } from './host-checks.mjs';
 export { locations, readState, updateState } from './state.mjs';
 export { PASEO_VERSION };
-const PROVIDERS = ['claude', 'codex', 'pi'];
+const REQUIRED_PROVIDERS = ['claude', 'codex', 'pi'];
+const PROVIDERS = [...REQUIRED_PROVIDERS, 'antigravity'];
+// Agent Connect's createChat/acceptance API defaults safely for agy. Other
+// Paseo clients choose their own modes and retain upstream defaults.
+export function selectProviderMode(provider, requested, catalog) {
+  if (requested) return requested;
+  if (provider !== 'antigravity') return catalog.defaultModeId || undefined;
+  if (!catalog.modes?.some(mode => mode.id === 'default')) throw new RuntimeError('PROVIDER_SAFE_MODE_UNAVAILABLE');
+  return 'default';
+}
 const safeCode = error => /^[A-Z][A-Z0-9_]{0,63}$/.test(error?.code || '') ? error.code : 'RUNTIME_FAILED';
 function credentialPresent(provider, file) {
   if (!fs.existsSync(file)) return false;
@@ -659,10 +668,10 @@ export async function diagnose() {
     catch (error) { snapshot.diagnosticCode = safeCode(error); }
   }
   const loc = locations();
-  const credentialPaths = { claude: [path.join(loc.home, '.claude/.credentials.json')], codex: [path.join(process.env.CODEX_HOME || path.join(loc.home, '.codex'), 'auth.json')], pi: [path.join(loc.agentDir, 'auth.json')] };
+  const credentialPaths = { antigravity: [], claude: [path.join(loc.home, '.claude/.credentials.json')], codex: [path.join(process.env.CODEX_HOME || path.join(loc.home, '.codex'), 'auth.json')], pi: [path.join(loc.agentDir, 'auth.json')] };
   providers = PROVIDERS.map(provider => {
     const check = snapshot.state.acceptance?.providers?.find(row => row.provider === provider);
-    return { ...(providers.find(row => row.provider === provider) || { provider, status: 'unknown', modes: [] }), launcher: launchers[provider], credentialPresent: credentialPaths[provider].some(file => credentialPresent(provider, file)), authentication: check?.passed ? 'chat_verified' : check?.code === 'PROVIDER_AUTH_REQUIRED' ? 'login_required' : 'needs_chat_verification', chatErrorCode: check?.code || null, loginHint: provider === 'claude' ? 'claude auth login' : provider === 'codex' ? 'codex login' : 'pi /login' };
+    return { ...(providers.find(row => row.provider === provider) || { provider, status: 'unknown', modes: [] }), launcher: launchers[provider], credentialPresent: provider === 'antigravity' ? null : credentialPaths[provider].some(file => credentialPresent(provider, file)), authentication: check?.passed ? 'chat_verified' : check?.code === 'PROVIDER_AUTH_REQUIRED' ? 'login_required' : 'needs_chat_verification', chatErrorCode: check?.code || null, loginHint: provider === 'claude' ? 'claude auth login' : provider === 'codex' ? 'codex login' : provider === 'antigravity' ? 'agy' : 'pi /login' };
   });
   const result = { ...snapshot, providers, checkedAt: new Date().toISOString() };
   updateState({ lastDiagnostic: { checkedAt: result.checkedAt, daemonReachable: result.daemon.reachable, providers: providers.map(row => ({ provider: row.provider, status: row.status, startup: row.launcher.startup, authentication: row.authentication })) } });
@@ -742,7 +751,7 @@ export async function saveConnectionSettings(input) {
 }
 /** Runs exactly two tiny turns per selected provider. Call only after user authorization. */
 export async function acceptance(options = {}) {
-  const selectedProviders = options.providers || PROVIDERS;
+  const selectedProviders = options.providers || REQUIRED_PROVIDERS;
   if (!Array.isArray(selectedProviders) || selectedProviders.some(provider => !PROVIDERS.includes(provider))) throw new RuntimeError('INVALID_PROVIDER');
   const timeoutMs = Math.min(Math.max(options.timeoutMs || 180000, 10000), 600000);
   const results = [];
@@ -754,7 +763,7 @@ export async function acceptance(options = {}) {
       const catalog = await listModels(provider);
       const model = options.models?.[provider] || catalog.models.find(model => model.isDefault)?.id || catalog.models[0]?.id;
       if (!model || !catalog.models.some(entry => entry.id === model)) throw new RuntimeError('NO_AVAILABLE_MODEL');
-      const modeId = options.modes?.[provider] || catalog.defaultModeId || undefined;
+      const modeId = selectProviderMode(provider, options.modes?.[provider], catalog);
       if (modeId && catalog.modes.length && !catalog.modes.some(mode => mode.id === modeId)) throw new RuntimeError('INVALID_MODE');
       row.model = model; row.modeId = modeId || null;
       await withClient(async client => {
@@ -782,7 +791,7 @@ export async function acceptance(options = {}) {
     if (options.onProgress) await options.onProgress({ ...row });
   }
   const merged = [...previous.filter(row => !selectedProviders.includes(row.provider)), ...results];
-  const result = { checkedAt: new Date().toISOString(), passed: PROVIDERS.every(provider => merged.some(row => row.provider === provider && row.passed && row.cleanup?.archived!==false)), providers: merged };
+  const result = { checkedAt: new Date().toISOString(), passed: REQUIRED_PROVIDERS.every(provider => merged.some(row => row.provider === provider && row.passed && row.cleanup?.archived!==false)), providers: merged };
   updateState({ acceptance: result }); return result;
 }
 function chatInput(message) {
@@ -799,7 +808,7 @@ export async function createChat(options = {}) {
   const catalog = await listModels(provider); const cwd = chatCwd(options.cwd);
   const model = options.model || catalog.models.find(model => model.isDefault)?.id || catalog.models[0]?.id;
   if (!model || !catalog.models.some(entry => entry.id === model)) throw new RuntimeError('INVALID_MODEL');
-  const modeId = options.mode || catalog.defaultModeId || undefined;
+  const modeId = selectProviderMode(provider, options.mode, catalog);
   if (modeId && !catalog.modes.some(mode => mode.id === modeId)) throw new RuntimeError('INVALID_MODE');
   const selected = catalog.models.find(entry => entry.id === model);
   const thinkingOptionId = options.thinking || selected.defaultThinkingOptionId || undefined;

@@ -16,7 +16,8 @@ const freePort=()=>new Promise((resolve,reject)=>{
 try {
  if(process.platform!=='linux')fail('CANDIDATE_LINUX_ONLY');
  if(!['prepare','start','stop','status','target','pair'].includes(action)||!rawRoot||!path.isAbsolute(rawRoot)||extra.length)fail('CANDIDATE_USAGE');
- if(!version.includes('-rc.'))fail('CANDIDATE_REQUIRES_PRERELEASE');
+ // Keep the existing RC gate and allow only this explicitly reviewed candidate.
+ if(!version.includes('-rc.')&&version!=='0.1.29-antigravity.0')fail('CANDIDATE_REQUIRES_PRERELEASE');
  if(action==='target'&&!['paseo','woowtech','apporo'].includes(value))fail('CANDIDATE_TARGET_REQUIRED');
  if(action==='pair'&&value!=='--reveal')fail('CANDIDATE_PRIVATE_PAIR_REQUIRES_REVEAL');
  if(!['pair','target'].includes(action)&&value!==undefined)fail('CANDIDATE_USAGE');
@@ -44,6 +45,12 @@ try {
   TMPDIR:path.join(root,'tmp'),CODEX_HOME:path.join(root,'home','.codex'),PI_PASEO_SKIP_POSTINSTALL:'1',PI_PASEO_DISCOVERY_ONLY:'1',NO_COLOR:'1',
   npm_config_cache:path.join(root,'npm-cache'),npm_config_userconfig:path.join(root,'home','.npmrc'),npm_config_globalconfig:path.join(root,'home','.npmrc-global'),LANG:'C.UTF-8'};
  for(const key of Object.keys(process.env))delete process.env[key];Object.assign(process.env,env);
+ // Unlike the other fixture launchers, agy is an optional upstream provider.
+ // Refuse to start if it could resolve to a real CLI; stop must remain usable.
+ if(action==='start'){
+  const {findExecutable}=await import('../src/process.mjs');
+  if(findExecutable('agy'))fail('CANDIDATE_AGY_ON_PATH');
+ }
  const runtime=await import('../src/runtime.mjs'),layout=await import('../src/runtime-layout.mjs');
  const {connectionPreferences}=await import('../src/connection-targets.mjs');
  const loc=runtime.locations();

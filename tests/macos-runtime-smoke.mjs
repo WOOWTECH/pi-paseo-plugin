@@ -1,5 +1,5 @@
-// Actual macOS lifecycle, with a fresh private HOME and all model providers
-// disabled by explicitly unavailable fixture launchers. No provider turns/auth.
+// Actual macOS lifecycle with a fresh private HOME and unavailable provider
+// launchers. No provider turns/auth.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,12 +8,19 @@ import { createHash } from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
+import {findExecutable} from '../src/process.mjs';
+import {assertUnavailableProviders} from './helpers/macos-smoke-providers.mjs';
 assert.equal(process.platform,'darwin','This check must run on an actual macOS runner');
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'paseo-macos-startup-'));
 const home=path.join(root,'home'),agent=path.join(root,'agent'),state=path.join(root,'state'),runtime=path.join(root,'runtime'),bin=path.join(root,'unavailable-providers');
 for(const dir of [home,agent,state,bin])fs.mkdirSync(dir,{recursive:true,mode:0o700});
 for(const provider of ['claude','codex','pi'])fs.writeFileSync(path.join(bin,provider),'#!/bin/sh\nexit 1\n',{mode:0o700});
-Object.assign(process.env,{HOME:home,PI_CODING_AGENT_DIR:agent,PI_AGENT_DATA_DIR:agent,PI_PASEO_STATE_DIR:state,PI_PASEO_RUNTIME_DIR:runtime,PATH:bin+path.delimiter+path.dirname(process.execPath)+path.delimiter+process.env.PATH,PI_PASEO_SKIP_POSTINSTALL:'1'});
+// Keep npm and Node available without exposing a runner's installed agy.
+const npm=findExecutable('npm');assert.ok(npm,'npm is required to install the private runtime');
+fs.symlinkSync(process.execPath,path.join(bin,'node'));fs.symlinkSync(fs.realpathSync(npm),path.join(bin,'npm'));
+const fixturePath=[bin,'/usr/bin','/bin','/usr/sbin','/sbin'].join(path.delimiter);
+assert.equal(findExecutable('agy',{PATH:fixturePath}),null,'fixture PATH must not contain agy');
+Object.assign(process.env,{HOME:home,PI_CODING_AGENT_DIR:agent,PI_AGENT_DATA_DIR:agent,PI_PASEO_STATE_DIR:state,PI_PASEO_RUNTIME_DIR:runtime,PATH:fixturePath,PI_PASEO_SKIP_POSTINSTALL:'1'});
 const service=await import('../src/runtime.mjs');
 const host=await import('../src/host-api.mjs');
 const timeouts=await import('../src/lifecycle-timeouts.mjs');
@@ -24,7 +31,9 @@ let stopped=false;
 try{
  await service.saveConnectionSettings({name:'Agent Connect macOS CI',target:'woowtech'});
  const first=await service.activate();
- assert.equal(first.phase,'running');assert.equal(first.daemon.running,true);assert.equal(first.daemon.reachable,true);assert.ok(first.providers.every(p=>p.enabled===false));
+ assert.equal(first.phase,'running');assert.equal(first.daemon.running,true);assert.equal(first.daemon.reachable,true);
+ const config=JSON.parse(fs.readFileSync(path.join(state,'daemon/config.json'),'utf8'));
+ assertUnavailableProviders(first.providers,config);
  const identity=fs.readFileSync(path.join(state,'daemon/server-id'),'utf8');
  const keyHash=createHash('sha256').update(fs.readFileSync(path.join(state,'daemon/daemon-keypair.json'))).digest('hex');
  const supervisor=await host.lifecycle({action:'enable'});assert.equal(supervisor.scheduled,true);
