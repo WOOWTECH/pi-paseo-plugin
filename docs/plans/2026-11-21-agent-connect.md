@@ -16,7 +16,7 @@
 
 - Connector: WOOWTECH/pi-paseo-plugin main 42ed67b, v0.1.16; runtime @getpaseo/cli 0.11.2.
 - Native desktop/Linux: WOOWTECH/Woow_native_os_pi_agent. Windows is currently WSL2, not a native installer.
-- k3s authoritative source: the upstream (non-GitHub) origin of Woow_k3s_pi_agent_package. The GitHub repo and paas/ subtree are mirrors; do not edit paas/.
+- k3s: the GitHub repository of Woow_k3s_pi_agent_package is a one-way mirror (its README says so), and so is its paas/ subtree; do not edit paas/.
 - HA: WOOWTECH/Woow_ha_pi_agent_add_on; official Pi Web 0.12 and independent connection bridge; do not install the 0.10 overlay here.
 - Native/k3s consume a combined Pi Web 0.10 adapter from pi-omnigent-plugin, which must incorporate the connector adapter changes.
 - WOOWTECH/woowtech-smart main 9214c6ea87 brand manifests: smart.woowtech.io + relay.woowtech.io:443; smart.apporo.ai + relay.apporo.ai:443. Runtime schema uses daemon.relay.endpoint and app.baseUrl.
