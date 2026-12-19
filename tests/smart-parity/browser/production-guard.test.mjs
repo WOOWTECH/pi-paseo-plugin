@@ -15,7 +15,7 @@ function harness(t, options = {}) {
   const f = productionFixture(t), context = validateProductionManifest(f.browser, f.options);
   const host = f.browser.hosts[0], original = f.transport.hosts[host.release];
   let clock = original.baseline.observedAt + 2;
-  let active = 'owned-agent', currentUrl = 'https://smart.apporo.ai/h/pi3-server/workspace/owned-workspace';
+  let active = 'owned-agent', currentUrl = 'https://smart.apporo.ai/h/host-a-server/workspace/owned-workspace';
   let prompt = 'Reply WEB_UI_OK_guard';
   const page = { url: () => currentUrl,
     getByTestId: id => ({ isVisible: async () => id === 'workspace-tab-agent_' + active,
@@ -140,14 +140,14 @@ test('user or archived baseline agent cannot become owned through a self-labelle
     ownership.agents[0].id = request.operation.agentId;
     checkpoint.jobs[0].agentId = request.operation.agentId;
   } });
-  h.setActive('pi3-archived-user');
-  await assert.rejects(h.run({ ...h.operation, agentId: 'pi3-archived-user' }), /baseline user agent/);
+  h.setActive('host-a-archived-user');
+  await assert.rejects(h.run({ ...h.operation, agentId: 'host-a-archived-user' }), /baseline user agent/);
   assert.equal(h.writes.length, 0);
 });
 test('wrong route and draft fail before contacting transport', async t => {
   const h = harness(t); h.setUrl('https://smart.apporo.ai/h/other-server/workspace/owned-workspace');
   await assert.rejects(h.run(), /route/); assert.equal(h.calls.length, 0);
-  h.setUrl('https://smart.apporo.ai/h/pi3-server/workspace/owned-workspace'); h.setPrompt('user draft');
+  h.setUrl('https://smart.apporo.ai/h/host-a-server/workspace/owned-workspace'); h.setPrompt('user draft');
   await assert.rejects(h.run(), /draft/); assert.equal(h.calls.length, 0);
 });
 test('deadline expiring during the final DOM check prevents dispatch', async t => {
@@ -200,11 +200,11 @@ test('navigation/reload/menu/focus/fill/local selection create no guard RPC or m
   const { prompt, ...base } = h.operation;
   for (const kind of ['conversation.model-open', 'conversation.provider-select', 'conversation.reload']) await h.run({ ...base, kind });
   await h.run({ ...h.operation, kind: 'conversation.prompt-fill' });
-  await h.run({ ...base, kind: 'conversation.navigate', url: 'https://smart.apporo.ai/h/pi3-server/workspace/owned-workspace?open=agent%3Aowned-agent' });
+  await h.run({ ...base, kind: 'conversation.navigate', url: 'https://smart.apporo.ai/h/host-a-server/workspace/owned-workspace?open=agent%3Aowned-agent' });
   h.setUrl('http://127.0.0.1:31001/omnigent');
-  for (const kind of ['connector.open', 'connector.select-target']) await h.run({ kind, hostLabel: 'pi3' });
+  for (const kind of ['connector.open', 'connector.select-target']) await h.run({ kind, hostLabel: 'host-a' });
   h.setUrl('https://smart.apporo.ai/');
-  for (const kind of ['pair.focus', 'pair.skip-setup']) await h.run({ kind, hostLabel: 'pi3' });
+  for (const kind of ['pair.focus', 'pair.skip-setup']) await h.run({ kind, hostLabel: 'host-a' });
   assert.equal(h.calls.length, 0);
   assert.equal(fs.existsSync(path.join(h.f.root, 'guard')), false);
 });
@@ -273,15 +273,15 @@ test('browser connector POST and local UI use separate common paths', async t =>
   const actions = browserActions({ manifest: h.f.browser, brand: 'apporo' }, { guard: h.guard,
     request: async (base, body) => { http.push(body || null); return body ? { target: 'apporo' } : {
       selectedTarget: 'apporo', activeTarget: 'apporo', configurationPending: false, daemon: { running: true } }; } });
-  await actions.openConnector(h.page, 'pi3'); assert.deepEqual(controls, ['open']); assert.equal(h.calls.length, 0); assert.equal(http.length, 0);
-  await actions.pair(h.page, 'pi3'); assert.deepEqual(http, [null, { action: 'pair' }]); assert.equal(h.calls.length, 2);
+  await actions.openConnector(h.page, 'host-a'); assert.deepEqual(controls, ['open']); assert.equal(h.calls.length, 0); assert.equal(http.length, 0);
+  await actions.pair(h.page, 'host-a'); assert.deepEqual(http, [null, { action: 'pair' }]); assert.equal(h.calls.length, 2);
 });
 test('pair request refuses another selected brand even when the caller echoes that current state', async t => {
   const h = harness(t, { mutate: ({ current }) => {
     current.activity.connector.selectedTarget = 'paseo'; current.activity.connector.activeTarget = 'paseo';
   } });
   h.setUrl(h.host.baseUrl + '/omnigent');
-  await assert.rejects(h.run({ kind: 'connector.pair', hostLabel: 'pi3', expectedConnector: {
+  await assert.rejects(h.run({ kind: 'connector.pair', hostLabel: 'host-a', expectedConnector: {
     selectedTarget: 'paseo', activeTarget: 'paseo', configurationPending: false, daemonRunning: true,
   } }), /wrong selected brand/);
   assert.equal(h.writes.length, 0);
@@ -289,7 +289,7 @@ test('pair request refuses another selected brand even when the caller echoes th
 test('save-target rejects changed local combobox before any authority request', async t => {
   const h = harness(t); h.setUrl(h.host.baseUrl + '/omnigent');
   h.page.getByRole = () => ({ inputValue: async () => 'paseo' });
-  await assert.rejects(h.run({ kind: 'connector.save-target', hostLabel: 'pi3', expectedConnector: {
+  await assert.rejects(h.run({ kind: 'connector.save-target', hostLabel: 'host-a', expectedConnector: {
     selectedTarget: 'apporo', activeTarget: 'apporo', configurationPending: false, daemonRunning: true,
   } }), /local target/);
   assert.equal(h.calls.length, 0); assert.equal(h.writes.length, 0);
@@ -297,7 +297,7 @@ test('save-target rejects changed local combobox before any authority request', 
 test('pair acceptance checks server inside confirmation dialog, not unrelated page text', async t => {
   const h = harness(t); h.setUrl('https://smart.apporo.ai/');
   h.page.getByRole = () => ({ filter: () => ({ getByText: () => ({ isVisible: async () => false }) }) });
-  await assert.rejects(h.run({ kind: 'pair.accept', hostLabel: 'pi3' }), /foreign server/);
+  await assert.rejects(h.run({ kind: 'pair.accept', hostLabel: 'host-a' }), /foreign server/);
   assert.equal(h.calls.length, 0); assert.equal(h.writes.length, 0);
 });
 test('production execution stays closed even if caller supplies approval flags or a fake guard', async t => {

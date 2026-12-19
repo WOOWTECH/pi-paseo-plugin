@@ -125,7 +125,7 @@ for (const [name, mutate] of Object.entries({
   'journal index alone': ({ bytes, names }) => { bytes.records[names[0]] = { journalSha256: 'a'.repeat(64), resultSha256: 'b'.repeat(64) }; },
   'changed original journal': ({ bytes, names }) => { bytes.records[names[0]].journalBase64 = Buffer.from('{}\n').toString('base64'); },
   'changed returned result': ({ bytes, names }) => { bytes.records[names[0]].resultBase64 = Buffer.from('{}\n').toString('base64'); },
-  'intervening unreturned operation': ({ proof }) => { proof.journalIndex['svc-febb366b-other.jsonl'] = { journalSha256: 'a'.repeat(64), resultSha256: 'b'.repeat(64) }; },
+  'intervening unreturned operation': ({ proof }) => { proof.journalIndex['svc-00000001-other.jsonl'] = { journalSha256: 'a'.repeat(64), resultSha256: 'b'.repeat(64) }; },
   'wrong predecessor': ({ journal }) => { journal.priorTransitionSha256 = '0'.repeat(64); },
   'definition changed': ({ current, proof }) => { current.local.files['/data/pi-agent/settings.json'] = '0'.repeat(64); proof.current = structuredClone(current); },
   'persistent keypair changed': ({ current, proof }) => { current.local.hashes.keypairSha256 = '0'.repeat(64); proof.current = structuredClone(current); },

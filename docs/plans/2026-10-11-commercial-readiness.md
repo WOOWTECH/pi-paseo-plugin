@@ -2,14 +2,14 @@
 
 **Goal:** Exercise the deployed Pi Web / Paseo plugin, reproduce deployment and recovery defects, repair verified defects, and publish an auditable release with operational checks.
 
-**Architecture:** Keep Pi 5 available while fault injection uses isolated HOME/state directories and a dedicated host checkout. Preserve current provider accounts and manual service intent. Use explicit readiness and bounded subprocess execution; keep pairing material out of reports and logs.
+**Architecture:** Keep the deployed test host available while fault injection uses isolated HOME/state directories and a dedicated host checkout. Preserve current provider accounts and manual service intent. Use explicit readiness and bounded subprocess execution; keep pairing material out of reports and logs.
 
 **Tech Stack:** Node 22, npm, Pi SDK, pinned Pi Web adapter, Paseo 0.11.2, node:test, Playwright, Kubernetes read-only inventory.
 
 ## 1. Baseline and production inventory
 
 - Pin source `471bbbb93f1b186cd25caa99769cf4778a2e86a4` in an isolated git worktree.
-- Check Pi 5 readiness, restart reasons, daemon reachability, provider catalogs, onboarding identity and resource usage using redacted metadata.
+- Check the test host's readiness, restart reasons, daemon reachability, provider catalogs, onboarding identity and resource usage using redacted metadata.
 - Re-run the existing plugin, installer, host and package checks once. Fetch current official connectivity and provider documentation.
 
 ## 2. Installation, upgrade and rollback
@@ -42,5 +42,5 @@ Files: CI workflow, `docs/commercial-readiness.md`, README, package manifest.
 
 - Add host adapter verification to CI and publish an operator health check and concrete deployment/rollback instructions.
 - Review changes independently; run applicable regression tests, typecheck, host build and production package install.
-- Publish the reviewed release to the public GitHub repository and verify CI and anonymous download. Deploy necessary fixes to Pi 5 while preserving service accounts and onboarding identity.
+- Publish the reviewed release to the public GitHub repository and verify CI and anonymous download. Deploy necessary fixes to the test host while preserving service accounts and onboarding identity.
 - Report measured results and remaining limits. A healthy container, model list or historical acceptance record alone does not imply every commercial requirement is satisfied.

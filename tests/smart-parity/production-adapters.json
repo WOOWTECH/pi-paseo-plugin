@@ -1,7 +1,7 @@
 {
   "schema": "agent-connect-external-adapter-source/v1",
   "purpose": "Source inventory only; not approval, runtime evidence or an installed npm command",
-  "coordinatingRoot": "/data/pi-agent/home/work/pi-smart-connectors-20261121",
+  "coordinatingRoot": "<coordinating-root>",
   "adapterDirectory": "live-acceptance",
   "reviewedStandardCommit": "1b5a8765e81873abc0e5e75c2555fa5721488db3",
   "reviewedStandardDirectory": "pi-paseo-production-multisession-20261121",

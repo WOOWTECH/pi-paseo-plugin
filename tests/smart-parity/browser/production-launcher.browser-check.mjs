@@ -23,7 +23,7 @@ const options={receipts:f.root,root,brand:'apporo',action:'pair',seconds:1800};
 let session,browser,cases=0;
 const html=base=>`<html><head><meta charset="utf-8"></head><body><select aria-label="連線標的"><option>woowtech</option><option>apporo</option></select>
 <button onclick="act('connector.save-target')">儲存設定</button><button onclick="act('connector.stop')">停止 Agent Connect 服務</button><button onclick="act('connector.start')">啟動服務</button>
-<div role="dialog"><span>pi3-server</span><button onclick="act('pair.accept')">Connect</button></div>
+<div role="dialog"><span>host-a-server</span><button onclick="act('pair.accept')">Connect</button></div>
 <div data-testid="host-page-inject-mcp-card"><button role="switch" aria-checked="false" onclick="act('coordination.enable')">tools</button></div>
 <script>window.done=0;async function act(action){await fetch(${JSON.stringify(base+'/api/plugin-paseo')},{method:'POST',body:JSON.stringify({action})});window.done++}</script></body></html>`;
 try {
@@ -42,14 +42,14 @@ try {
   throw Error('External fixture network forbidden');
  });
  const page=await browser.context.newPage();await page.goto(base+'/omnigent');
- const record=async(kind,action)=>browser.record(page,'fixture-'+kind.replaceAll('.','-'),[{step_id:'actual-control',...action}],[],{kind,hostLabel:'pi3'});
+ const record=async(kind,action)=>browser.record(page,'fixture-'+kind.replaceAll('.','-'),[{step_id:'actual-control',...action}],[],{kind,hostLabel:'host-a'});
  await record('connector.select-target',{kind:'select',selector:'select[aria-label="連線標的"]',value:'apporo'});
  assert.equal(fs.existsSync(path.join(f.root,'fixture-dispatches.jsonl')),false);cases++;
  for(const [kind,name] of [['connector.save-target','儲存設定'],['connector.stop','停止 Agent Connect 服務'],['connector.start','啟動服務']]) {
   await record(kind,{kind:'click',role:'button',name});cases++;
  }
  assert.equal(await page.evaluate(()=>window.done),3);
- assert.equal((await browser.pair(page,'pi3')).target,'apporo');cases++;
+ assert.equal((await browser.pair(page,'host-a')).target,'apporo');cases++;
  const files=fs.readdirSync(path.dirname(state.ready.browserManifest));
  const bundle=files.find(n=>n.startsWith('controlled-stop-journals-'));assert.ok(bundle);
  const raw=fs.readFileSync(path.join(path.dirname(state.ready.browserManifest),bundle));assert.ok(raw.includes(Buffer.from('Base64')));cases++;
@@ -57,7 +57,7 @@ try {
  // coordination exercise the same real parent and Craft begin/finish channel.
  await page.goto('https://smart.apporo.ai/');
  await record('pair.accept',{kind:'click',role:'button',name:'Connect'});cases++;
- await page.goto('https://smart.apporo.ai/settings/hosts/pi3-server/agents');
+ await page.goto('https://smart.apporo.ai/settings/hosts/host-a-server/agents');
  await record('coordination.enable',{kind:'click',selector:'[data-testid="host-page-inject-mcp-card"] [role="switch"]'});cases++;
  const dispatched=fs.readFileSync(path.join(f.root,'fixture-dispatches.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
  assert.deepEqual(dispatched.map(x=>x.kind),['connector.save-target','connector.stop','connector.start','connector.pair','pair.accept','coordination.enable']);
@@ -74,7 +74,7 @@ try {
  assert.equal(fs.readFileSync(path.join(f.root,'fixture-parent-closed'),'utf8'),'closed');cases++;
  session=await openProductionSession({...options,action:'coordination'});state=productionSessionState(session);
  assert.notEqual(state.config.manifest.hosts[0].baseUrl,priorManifest.hosts[0].baseUrl);
- assert.deepEqual(state.config.coordinationBefore,{pi3:false,pi4:false});
+ assert.deepEqual(state.config.coordinationBefore,{'host-a':false,'host-b':false});
  assert.equal(JSON.stringify(session.pairing(old)),retained);cases++;
  assert.throws(()=>session.pairing({...old,sourceManifestSha256:'0'.repeat(64)}));cases++;
  assert.throws(()=>session.pairing({...old,hosts:[{...old.hosts[0],serverId:'foreign'},old.hosts[1]]}));cases++;

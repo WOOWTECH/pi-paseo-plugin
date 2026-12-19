@@ -4,7 +4,7 @@ import { findExecutable, runProcess } from './process.mjs';
 import { privateDirectory } from './state.mjs';
 import { resolveClaudeGateway, configureClaudeGateway } from './claude-gateway.mjs';
 
-// Pi1-validated pins, checked against https://registry.npmjs.org before shipping.
+// Pins validated on a test host, checked against https://registry.npmjs.org before shipping.
 export const PROVIDER_PACKAGES = Object.freeze({
   claude: Object.freeze({ name: '@anthropic-ai/claude-code', version: '2.1.270' }),
   codex: Object.freeze({ name: '@openai/codex', version: '0.162.1' }),

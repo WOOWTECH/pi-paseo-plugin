@@ -8,9 +8,9 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { runtimeBinding } from './browser/runtime.mjs';
 
 const scope = 'production-canary';
-const contextName = 'woow-k3s', namespace = 'paas-ws-504a2b17';
-const repository = 'jcr-prod.woowtech.io/woow-paas-docker-local/pi-agent';
-const releases = { pi3: 'svc-febb366b', pi4: 'svc-966321b4' };
+const contextName = 'example-context', namespace = 'paas-ws-0000000a';
+const repository = 'registry.example.invalid/example-docker-local/pi-agent';
+const releases = { 'host-a': 'svc-00000001', 'host-b': 'svc-00000002' };
 const brands = ['woowtech', 'apporo', 'paseo'], providers = ['claude', 'codex', 'pi'];
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const digest = value => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value);
@@ -79,7 +79,7 @@ function canonicalValid(proof, transport, identity) {
     text(approval.actor) && ['issueSha256', 'commentSha256', 'policySha256'].every(k => hash(approval[k])), 'canonical approval references required');
   const hashes = proof.sourceHashes;
   requireValue(hashes && Object.hasOwn(hashes, proof.source) && Object.entries(hashes).every(([revision, files]) =>
-    source(revision) && files && digest(files['.gitea/workflows/build-pi-agent-image.yml']) &&
+    source(revision) && files && digest(files['.ci/workflows/build-image.yml']) &&
     Object.keys(files).length > 1 && Object.values(files).every(digest)), 'reviewed workflow/source hashes required');
   requireValue(digest(proof.jobLogs?.build) && digest(proof.jobLogs?.promotion), 'canonical job log references required');
 }
@@ -99,7 +99,7 @@ function observedValid(observed, host, baseline, mountHash) {
     'stale or unordered runtime observation');
   same(observed.ledger?.release, host.release, 'observed release differs');
   same(observed.ledger?.namespace, namespace, 'observed ledger namespace differs');
-  same(observed.ledger?.id, host.label === 'pi3' ? 173 : 172, 'observed service differs');
+  same(observed.ledger?.id, host.label === 'host-a' ? 9001 : 9002, 'observed service differs');
   requireValue(activity.snapshot?.complete === true && ['agents', 'availableAgents', 'schedules', 'terminals'].every(k => Array.isArray(activity.snapshot[k])) &&
     Array.isArray(activity.piSessions) && activity.files && activity.connector && observed.ui, 'complete nonfixture baseline required');
   same(activity.snapshot.serverId, host.serverId, 'Paseo server identity differs');

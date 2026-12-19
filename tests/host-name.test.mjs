@@ -67,7 +67,7 @@ function fixture(t) {
 
 test('display label saves independently of daemon health and is validated before writing', async t => {
   const f = fixture(t);
-  for (const name of ['PI2', 'pi2', '中文 測試容器', 'A', '']) {
+  for (const name of ['HOST-A', 'host-a', '中文 測試容器', 'A', '']) {
     const result = await f.host.saveConfig({ name });
     assert.equal(result.saved, true);
     assert.equal(readRecord(f.prefs).name, name || 'Pi Agent');
@@ -84,7 +84,7 @@ test('display label saves independently of daemon health and is validated before
 
 test('every existing display name survives activation without entering the strict daemon schema', async t => {
   const f = fixture(t);
-  for (const name of ['PI2', 'pi2', 'Pi Agent', '中文容器']) {
+  for (const name of ['HOST-A', 'host-a', 'Pi Agent', '中文容器']) {
     writeRecord(f.prefs, { name, connection: 'relay' });
     await f.runtime.writeConfig(6769, {});
     const saved = readRecord(f.configFile);
@@ -98,13 +98,13 @@ test('every existing display name survives activation without entering the stric
 test('activation repairs legacy daemon.name while preserving other daemon and preference settings', async t => {
   const f = fixture(t);
   writeRecord(f.configFile, { daemon: { name: 'LEGACY', appendSystemPrompt: 'keep', relay: { endpoint: 'relay.example.invalid:443' } } });
-  writeRecord(f.prefs, { name: 'PI3', connection: 'relay' });
+  writeRecord(f.prefs, { name: 'HOST-B', connection: 'relay' });
   await f.runtime.writeConfig(6769, {});
   const saved = readRecord(f.configFile);
   assert.equal(Object.hasOwn(saved.daemon, 'name'), false);
   assert.equal(saved.daemon.appendSystemPrompt, 'keep');
   assert.equal(saved.daemon.relay.endpoint, 'relay.paseo.sh:443');
-  assert.equal(readRecord(f.prefs).name, 'PI3');
+  assert.equal(readRecord(f.prefs).name, 'HOST-B');
 });
 
 test('malformed target preferences fail closed and remain available for diagnosis', async t => {

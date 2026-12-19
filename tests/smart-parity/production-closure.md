@@ -1,8 +1,8 @@
-# Pi3 / Pi4 production operating sequence — prepared, not executed
+# Host A / Host B production operating sequence — prepared, not executed
 
-This is the Pi3/Pi4 operator sequence for the separately reviewed site adapter bundle. This repository provides the JavaScript standard, guarded browser launcher and offline validators. **An npm install or a standalone checkout does not install the production Python transport.** Source readiness and synthetic tests are not production PASS. Genuine canonical promotion, actual deployment/migration preservation and per-action admission remain required. The ordinary isolated 178-case standard remains self-contained and retains its existing CLI and safe pre-mutation resume.
+This is the Host A / Host B operator sequence for the separately reviewed site adapter bundle. This repository provides the JavaScript standard, guarded browser launcher and offline validators. **An npm install or a standalone checkout does not install the production Python transport.** Source readiness and synthetic tests are not production PASS. Genuine canonical promotion, actual deployment/migration preservation and per-action admission remain required. The ordinary isolated 178-case standard remains self-contained and retains its existing CLI and safe pre-mutation resume.
 
-Use the existing genuine canonical/human gate and exact published/deployed digest. A pending tag is rejected. Pi3 is `svc-febb366b` / service173; Pi4 is `svc-966321b4` / service172. Pi7 remains outside this adapter. All working directories below are new absolute private0700 directories; JSON inputs are0600. Run Python commands from the external `live-acceptance` directory specified below. These are explicit operator actions; none are run by installing this package or by the default local browser `check`.
+Use the existing genuine canonical/human gate and exact published/deployed digest. A pending tag is rejected. Host A is `svc-00000001` / service9001; Host B is `svc-00000002` / service9002. A third host remains outside this adapter. All working directories below are new absolute private0700 directories; JSON inputs are0600. Run Python commands from the external `live-acceptance` directory specified below. These are explicit operator actions; none are run by installing this package or by the default local browser `check`.
 
 ## External adapter prerequisites and exact command location
 
@@ -11,7 +11,7 @@ Use the existing genuine canonical/human gate and exact published/deployed diges
 The reviewed deployment layout is:
 
 ```text
-/data/pi-agent/home/work/pi-smart-connectors-20261121/
+<coordinating-root>/
   live-acceptance/                         # Python/mjs files in the source lock
     canary-validation-sidecar-20261121-r3/  # real Pi Web locked MCP editor bundle
     paas-odoo-ci/                          # canonical source checkout/verifier inputs
@@ -22,13 +22,14 @@ The reviewed deployment layout is:
 
 The production launcher resolves its parent at the fixed sibling path `../live-acceptance/canary_browser_transport.py`. The external assembly code also resolves the reviewed standard directory above, and the provider transport verifies the five-file harness against commit `de09f3fddbb5bef3a7468dec13fbbabbc5893e59`. Installing only this PR in an arbitrary directory does not satisfy those dependencies. Changing that layout or source pin requires updating and testing the adapter bundle; no arbitrary parent-command switch is provided.
 
-Other prerequisites are Python3 with PyYAML, Node22.19+, the site's existing authenticated canonical/registry/Odoo access, kube context `woow-k3s`, and installed kubectl/Helm at `/data/pi-agent/home/.local/bin/`. The adapter reads the canonical PaaS workflow and approval scripts plus `tools/pi-tenant/inspect_ui_state.py`; the root verifier is `Woow_k3s_pi_agent_package/scripts/image-publication.py` (pinned SHA256 `93ac8618fe64329872681f1eb6a94146c249e101458ed8e8af72dc0bca19abd8`). The existing verifier checks these against authenticated workflow source. Credentials, live approvals, baselines, tokens, browser profiles and private evidence must never be committed here. No local HMAC secret export is needed.
+Other prerequisites are Python3 with PyYAML, Node22.19+, the site's existing authenticated canonical/registry/Odoo access, kube context `example-context`, and installed kubectl/Helm at `/data/pi-agent/home/.local/bin/`. The adapter reads the canonical PaaS workflow and approval scripts plus `tools/pi-tenant/inspect_ui_state.py`; the root verifier is `Woow_k3s_pi_agent_package/scripts/image-publication.py` (pinned SHA256 `93ac8618fe64329872681f1eb6a94146c249e101458ed8e8af72dc0bca19abd8`). The existing verifier checks these against authenticated workflow source. Credentials, live approvals, baselines, tokens, browser profiles and private evidence must never be committed here. No local HMAC secret export is needed.
 
 Check the adapter source lock locally before using that fixed deployment:
 
 ```bash
-CANARY_STANDARD=/data/pi-agent/home/work/pi-smart-connectors-20261121/pi-paseo-production-multisession-20261121
-CANARY_ADAPTER_DIR=/data/pi-agent/home/work/pi-smart-connectors-20261121/live-acceptance
+CANARY_ROOT=/path/to/coordinating-root   # the operator's coordinating directory (layout above)
+CANARY_STANDARD="$CANARY_ROOT/pi-paseo-production-multisession-20261121"
+CANARY_ADAPTER_DIR="$CANARY_ROOT/live-acceptance"
 # CANARY_SOURCE_LOCK is this checkout's absolute tests/smart-parity/production-adapters.json.
 python3 - "$CANARY_SOURCE_LOCK" "$CANARY_ADAPTER_DIR" <<'PYTHON'
 import hashlib,json,sys
@@ -46,9 +47,9 @@ cd "$CANARY_ADAPTER_DIR"
 Set the actual installed Playwright, Chromium and pinned Craft paths; these paths are operator dependencies, not bundled executables:
 
 ```bash
-export SMART_PARITY_PLAYWRIGHT_MODULE=/data/pi-agent/home/work/pi-smart-connectors-20261121/pi-web-adapter/node_modules/playwright/index.mjs
+export SMART_PARITY_PLAYWRIGHT_MODULE="$CANARY_ROOT/pi-web-adapter/node_modules/playwright/index.mjs"
 export SMART_PARITY_CHROMIUM_EXECUTABLE_PATH=/data/pi-agent/home/.cache/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-linux64/chrome-headless-shell
-export SMART_PARITY_CRAFT_CLI=/data/pi-agent/home/work/pi-smart-connectors-20261121/live-acceptance/tools/craft-anything-cli
+export SMART_PARITY_CRAFT_CLI="$CANARY_ROOT/live-acceptance/tools/craft-anything-cli"
 CANARY_CRAFT_CLI="$SMART_PARITY_CRAFT_CLI"
 # Set SMART_PARITY_NO_SANDBOX=1 only in the site's existing container setup that requires it.
 node "$CANARY_STANDARD/tests/smart-parity/browser/production.mjs" check
@@ -78,7 +79,7 @@ Both hosts must already run the exact accepted published image. This read-only p
 python3 canary_validation.py prepare --receipts "$CANARY_RUN_DIR" --image "$CANARY_PUBLISHED_IMAGE" --canonical-selector "$CANARY_SELECTOR"
 ```
 
-For EACH release (`svc-febb366b`, then `svc-966321b4`), use the following actual external adapter commands:
+For EACH release (`svc-00000001`, then `svc-00000002`), use the following actual external adapter commands:
 
 ```bash
 python3 canary_validation.py check --receipts "$CANARY_RUN_DIR" --release "$CANARY_RELEASE" --phase woowtech
@@ -112,7 +113,7 @@ node "$CANARY_STANDARD/tests/smart-parity/browser/production.mjs" coordination -
 
 Retain every emitted original browser manifest/proof root. Keep the first manifest as the closure anchor; the later phase capture uses the actual selected phase/session manifest, never relabelled. Initial canonical/idle/tunnel setup precedes the1800-second lease; subsequent work consumes it. Every actual write still needs fresh30-second admission; no renewal/replay.
 
-On the FIRST brand, separately on Pi3 and Pi4:
+On the FIRST brand, separately on Host A and Host B:
 
 ```bash
 canary_harness run --runner-action discover
@@ -129,7 +130,7 @@ Discovery output is retained in the private `provider-runner-RELEASE-UUID.log` a
 | Codex | First explicitly selected discovered model | Second distinct discovered model |
 | Pi | First explicitly selected discovered model | Second distinct discovered model |
 
-Sonnet → Haiku → Web Sonnet is the intended Claude direction on both production hosts, conditional on their own discovery. Root reports owned5164 Paseo hostb Sonnet-initial/Haiku-alternate backend PASS. That is selection evidence, not production execution or a fix for the preserved Haiku-initial greeting/noncompliance. Do not infer Pi3/Pi4 IDs/modes from owned hosts, change product defaults, or swap models during a partially executed run. If a chosen model is absent, stop and report that actual discovery.
+Sonnet → Haiku → Web Sonnet is the intended Claude direction on both production hosts, conditional on their own discovery. Root reports owned5164 Paseo hostb Sonnet-initial/Haiku-alternate backend PASS. That is selection evidence, not production execution or a fix for the preserved Haiku-initial greeting/noncompliance. Do not infer Host A / Host B IDs/modes from owned hosts, change product defaults, or swap models during a partially executed run. If a chosen model is absent, stop and report that actual discovery.
 
 ## 4. Each brand: backend, Web, isolation, owned-agent cleanup, final capture
 
@@ -142,7 +143,7 @@ node "$CANARY_STANDARD/tests/smart-parity/browser/production.mjs" conversations 
 canary_harness run --runner-action web-verify
 ```
 
-Run the first two and last commands separately for Pi3/Pi4; run `conversations` ONCE for the two-host group. Require exact requested/snapshot/runtime model binding and actual tool events, including explicit fixture MCP and `pi_shared_memory` server. Do not reinterpret a greeting or no-tool response as PASS.
+Run the first two and last commands separately for Host A / Host B; run `conversations` ONCE for the two-host group. Require exact requested/snapshot/runtime model binding and actual tool events, including explicit fixture MCP and `pi_shared_memory` server. Do not reinterpret a greeting or no-tool response as PASS.
 
 After BOTH hosts' `web-verify` pass, run this once per destination host:
 
@@ -191,12 +192,12 @@ python3 canary_evidence_assembly.py assemble \
   --completion "$CANARY_PORTABLE_COMPLETION" \
   --browser "$CANARY_BROWSER_EVIDENCE" \
   --output "$CANARY_FULL_EVIDENCE" \
-  --phase-capture "pi3:woowtech=$CANARY_PI3_WOOW_CAPTURE" \
-  --phase-capture "pi4:woowtech=$CANARY_PI4_WOOW_CAPTURE" \
-  --phase-capture "pi3:apporo=$CANARY_PI3_APPORO_CAPTURE" \
-  --phase-capture "pi4:apporo=$CANARY_PI4_APPORO_CAPTURE" \
-  --phase-capture "pi3:paseo=$CANARY_PI3_PASEO_CAPTURE" \
-  --phase-capture "pi4:paseo=$CANARY_PI4_PASEO_CAPTURE"
+  --phase-capture "host-a:woowtech=$CANARY_HOST_A_WOOW_CAPTURE" \
+  --phase-capture "host-b:woowtech=$CANARY_HOST_B_WOOW_CAPTURE" \
+  --phase-capture "host-a:apporo=$CANARY_HOST_A_APPORO_CAPTURE" \
+  --phase-capture "host-b:apporo=$CANARY_HOST_B_APPORO_CAPTURE" \
+  --phase-capture "host-a:paseo=$CANARY_HOST_A_PASEO_CAPTURE" \
+  --phase-capture "host-b:paseo=$CANARY_HOST_B_PASEO_CAPTURE"
 node "$CANARY_STANDARD/tests/smart-parity/compile.mjs" "$CANARY_FULL_EVIDENCE" k3s-paas
 node "$CANARY_STANDARD/tests/smart-parity/audit.mjs" "$CANARY_FULL_EVIDENCE/matrix.json"
 SMART_PARITY_EVIDENCE_DIR="$CANARY_FULL_EVIDENCE" \
@@ -209,6 +210,6 @@ Assembly preserves original session manifests/epochs, four-file completion captu
 
 Require188 required/recorded cases, allPASS, zero problems/unsuccessful; those are actual runtime assertions, never generated from the ten completion checks. Compile AND independent audit re-evaluate captured Web tool evidence with the strict observer described in [observer semantics](provider/observer-contract.md). Final `comparisons.json` must be complete with actual retained IDs and original manifest/transport/session refs. The comparison count follows actual action groups (not assumed147); preserve reported differences for review. A completed Craft comparison is not functional equivalence.
 
-Migration preservation is separate: original old-image before data and actual postdeployment migration receipt must remain alongside this new validation run. The site operator must retain the separate raw-preserving migration receipt outside this repository. Do not relabel a postdeployment baseline as preupgrade evidence. Pi7 remains outside this adapter.
+Migration preservation is separate: original old-image before data and actual postdeployment migration receipt must remain alongside this new validation run. The site operator must retain the separate raw-preserving migration receipt outside this repository. Do not relabel a postdeployment baseline as preupgrade evidence. A third host remains outside this adapter.
 
 Local source readiness uses `test_canary_full_pipeline` (synthetic returned Python captures→portable assembly→actual JS188 compile/audit; actual Chromium+pinned Craft39 retained records/comparisons) and `test_canary_foreign_keys` (real local CAS/parent journal and negative boundaries). These tests make zero production/provider requests and do not authorize deployment or model turns.

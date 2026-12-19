@@ -20,7 +20,7 @@
 - Paseo 沒有在 PATH。既有 /data/pi-agent/paseo-boot.sh 使用舊版 0.8.0、另一個使用者，不能直接當作本插件成功。
 - 官方 npm 穩定版本本次查證為 @getpaseo/cli 0.11.2；鎖定經驗證版本，升級另外驗證。
 - Pi Web 插件 install/enable route 沒有啟動對話掛鉤；ctx.newSession 被取消。須提供主機整合才能符合立即啟動的要求。
-- 既有共用 runtime 專案位於 /data/pi-agent/home/work/pi-agent-shared-runtime，只作參考，不修改其他任務的檔案。
+- 既有共用 runtime 專案（pi-agent-shared-runtime）只作參考，不修改其他任務的檔案。
 
 ## Task 1: Package 與狀態契約
 
