@@ -1,6 +1,6 @@
 # Agent Connect
 
-`0.1.30-antigravity.0` 是未發布的研究候選，沿用 Paseo 0.18.1，新增 Antigravity 偵測及 Pi Web 顯示；程式行為與 `0.1.29-antigravity.0` 相同，只清除公開文件與測試資料中的維護者內部資訊，並刪除舊測試紀錄。上游 Paseo 的 Full access 預設、逐項許可、共用 MCP／skills、原生組合 patch、手動選用 session-home 與未完成的真人驗收，見[候選研究](docs/antigravity-research-zh-TW.md)。
+`0.1.30-antigravity.0` 是未發布的研究候選，沿用 Paseo 0.18.1，新增 Antigravity 偵測及 Pi Web 顯示；程式行為與 `0.1.29-antigravity.0` 相同，只清除公開文件與測試資料中的內部部署與測試環境資訊，並刪除舊測試紀錄。上游 Paseo 的 Full access 預設、逐項許可、共用 MCP／skills、原生組合 patch、手動選用 session-home 與未完成的真人驗收，見[候選研究](docs/antigravity-research-zh-TW.md)。
 
 `0.1.28` 是 Paseo 0.18.1 的正式版（runtime revision `0.18.1-r1-5c179b2ea977`），固定官方 npm CLI／server 0.18.1。
 Agent Connect 的三個修補裡只有品牌識別換成 0.18.1 的雜湊；Tasks 註冊表與 PID 鎖的官方檔案和 0.17.5 逐位元組相同，停止流程的五個官方檔案也相同，所以停止預算不變。依賴樹除了 `@getpaseo/*` 之外維持 0.1.27 的版本。
@@ -248,9 +248,9 @@ npm pack --ignore-scripts
 
 安裝器使用程序群組時限與 Linux 核心鎖，建置或發布失敗回滾自身變更。更新期間請避免外部同時編輯 launcher；安裝器保留偵測到的外部改動，檔案系統不提供跨外部寫入者的原子 compare-and-swap。程序群組無法涵蓋刻意逃離 session 的程序，部署隔離依賴容器及其資源限制。
 
-從舊的 Git 安裝來源改用不可變版本路徑時，請將原 Pi package 登記替換成新來源，維持一個有效的 Paseo 登記；不同路徑不會被 Pi 自動視為同一套件。先備份 settings，保留原本的停用狀態及初始化對話。測試主機 A 此次升級已完成來源替換，舊來源與建置保留供回滾。
+從舊的 Git 安裝來源改用不可變版本路徑時，請將原 Pi package 登記替換成新來源，維持一個有效的 Paseo 登記；不同路徑不會被 Pi 自動視為同一套件。先備份 settings，保留原本的停用狀態及初始化對話。替換來源後，請保留舊來源與建置，以便需要時回滾。
 
-反向代理若會清空 `Origin` 或改寫 `Host`，必須在改寫前驗證來源；也需保留並拒絕瀏覽器的 `Sec-Fetch-Site: cross-site`。測試主機 A 的入口代理已對 `/api/plugin-paseo` 加入限定正式網址的檢查。部署範例與驗收方式見 [代理來源防護](docs/proxy-origin.md)。
+反向代理若會清空 `Origin` 或改寫 `Host`，必須在改寫前驗證來源；也需保留並拒絕瀏覽器的 `Sec-Fetch-Site: cross-site`。可針對 `/api/plugin-paseo` 加入限定正式網址的來源檢查。部署範例與驗收方式見 [代理來源防護](docs/proxy-origin.md)。
 
 Pi SDK 1.0.0 的內嵌 shrinkwrap 忽略消費者 overrides；安裝階段會以固定官方 `brace-expansion` 5.0.12、`undici` 8.12.3 替換其私有受影響依賴，並由回歸測試驗證 API 相容性。插件自身的 SDK 另將私有 `minimatch` 10.2.6 換成固定的 11.0.1（GHSA-g3hv-75wg-m249）；11.0.1 新增的 `@isaacs/nonrecursive-glob-match` 由發行 lockfile 安裝在上層 `node_modules`，若 SDK 位置載入不到同一版本，修補會在替換前中止並保留原檔。Pi SDK 1.5 起自帶已修補的 `minimatch`，安裝時不更動。Pi Web 主機 adapter 尚未固定 `minimatch`，主機建置內的 SDK 副本不在此替換範圍。請使用發行 lockfile 和安裝流程，避免在使用中的套件目錄執行 `npm install` 或 `npm ci`。
 
@@ -282,9 +282,9 @@ Paseo 安裝器會交給 Omnigent 建立共用介面；完成後重啟 Pi Web，
 
 Paseo 安裝器會優先使用已登記在全域設定的 GitHub 版 Omnigent（`git:`、`https://`、`ssh://` 寫法與 `@ref`／`#ref` 皆可），不會再被映像用 `PI_OMNIGENT_PLUGIN_ROOT` 指向的內建舊版拖住而在安裝時失敗；已登記卻找不到或不是 Omnigent 套件時會停止並回報 `OMNIGENT_COORDINATOR_UNAVAILABLE`／`OMNIGENT_COORDINATOR_INVALID`。專案層級（`.pi/settings.json`）的安裝尚未納入此判斷。
 
-**升級映像內建的副本：** Pi Agent 映像把 Omnigent、Paseo 以 `/opt/woow/...` 路徑登記在設定裡。從設定頁或 `pi install` 裝上新版只會「另外多一筆」，不會取代內建項目；重啟時映像啟動腳本挑第一筆同名套件，仍載入內建舊版，Omnigent 設定頁會一直顯示舊版本號。兩個新版都裝好後，請到 **設定 → 插件** 移除 `/opt/woow/pi-omnigent-plugin` 與 `/opt/woow/pi-paseo-plugin` 這兩筆，再重啟 Pi Web。這個流程已在內建 Omnigent 0.3.21、Paseo 0.1.10 的舊版 Pi Agent 映像上，以隔離 Pod 驗證：移除並重啟後，設定頁顯示 Omnigent 0.3.27，Paseo 服務正常，兩者各只剩一筆。
+**升級映像內建的副本：** Pi Agent 映像把 Omnigent、Paseo 以 `/opt/woow/...` 路徑登記在設定裡。從設定頁或 `pi install` 裝上新版只會「另外多一筆」，不會取代內建項目；重啟時映像啟動腳本挑第一筆同名套件，仍載入內建舊版，Omnigent 設定頁會一直顯示舊版本號。兩個新版都裝好後，請到 **設定 → 插件** 移除 `/opt/woow/pi-omnigent-plugin` 與 `/opt/woow/pi-paseo-plugin` 這兩筆，再重啟 Pi Web。這個流程已在內建 Omnigent 0.3.21、Paseo 0.1.10 的舊版 Pi Agent 映像上，於隔離容器環境驗證：移除並重啟後，設定頁顯示 Omnigent 0.3.27，Paseo 服務正常，兩者各只剩一筆。
 
-2026-10-26：修正版 `/paseo-web` 已在一台測試主機部署，完成 Claude 串流中重新整理及三引擎續聊驗收。
+2026-10-26：修正版 `/paseo-web` 在測試環境完成 Claude 串流中重新整理及三引擎續聊驗收。
 
 2026-11-25：0.1.23 移除內建 `/paseo-web`，Paseo 選項改開官方 `app.paseo.sh`。
 

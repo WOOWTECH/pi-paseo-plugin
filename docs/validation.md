@@ -1,4 +1,4 @@
-> 本檔彙整歷次驗收紀錄；文中的「測試主機 A～E」是匿名代號，各指一台維護者的測試機，不對應任何公開服務或可連線的主機。
+> 本檔彙整歷次驗收紀錄；文中的「測試主機 A～E」是匿名代號，各指一台測試用主機，不對應任何公開服務或可連線的主機。
 
 # Pi SDK 私有 minimatch 修補：GHSA-g3hv-75wg-m249（2026-11-10）
 
@@ -13,7 +13,7 @@ Pi SDK 1.0.0 的 npm-shrinkwrap.json 固定私有 `minimatch` 10.2.6，落在 GH
 
 # 0.1.10：PID 出生證明、共同 writer 鎖與 r2 升級控制（2026-10-26）
 
-在公開 root 0.3.7 映像的隔離 UID1000 Pod，疊加精確插件來源 `3585b36d9242931d87769e513e12eca27d4e1cc4`，使用真實 Paseo 0.11.2 daemon 與既有 CLI，完成以下驗證。這是開發來源與實際 daemon 的驗收；新發行映像、combined adapter 與各部署通路仍需各自驗證。
+在公開 root 0.3.7 映像的隔離 UID1000 容器，疊加精確插件來源 `3585b36d9242931d87769e513e12eca27d4e1cc4`，使用真實 Paseo 0.11.2 daemon 與既有 CLI，完成以下驗證。這是開發來源與實際 daemon 的驗收；新發行映像、combined adapter 與各部署通路仍需各自驗證。
 
 - 健康啟動記錄與核心 boot/start identity 一致的私有 proof；配對走受保護的 `/paseo-web`，配對 URL 沒有輸出。
 - 正常停止自己的 daemon 後，以受控 fixture 將 QA PID receipt 綁定到另一個存活 sentinel，保留舊 birth。`status()` 拒絕控制且不改檔；`activate()` 只隔離舊 receipt，重新啟動成功，sentinel 仍存活。
@@ -46,7 +46,7 @@ Pi 的本次 daemon 兩輪複驗通過；其瀏覽器驗證見下方既有 Web R
 
 # 測試主機 B：Omnigent 0.3.8 正式重啟後的 Paseo 複驗（2026-10-25）
 
-測試主機 B 已升至公開 Omnigent 0.3.8 並重新建置共用 Pi Web；新 Pod 兩個容器就緒、重啟數皆為 0。隔離瀏覽器從本機轉發的 Pi Web 實際點開 Omnigent 與 Paseo 分頁，首頁及兩個 API 回 200，沒有 JavaScript 錯誤。Paseo 0.1.4 daemon 仍在運作並可達，官方 relay 已啟用；其即時連線欄位仍是未知，插件歷史驗證仍為 false。
+測試主機 B 已升至公開 Omnigent 0.3.8 並重新建置共用 Pi Web；新容器均已就緒、重啟數皆為 0。隔離瀏覽器從本機轉發的 Pi Web 實際點開 Omnigent 與 Paseo 分頁，首頁及兩個 API 回 200，沒有 JavaScript 錯誤。Paseo 0.1.4 daemon 仍在運作並可達，官方 relay 已啟用；其即時連線欄位仍是未知，插件歷史驗證仍為 false。
 
 另一個全新隔離瀏覽器從私有配對檔進入 `app.paseo.sh`，選 Pi 的閘道模型 `gateway/model-a`，首輪與同一 Agent 續聊再次回傳正確標記，約 10.1 秒及 1.4 秒。瀏覽器無 JavaScript 錯誤，測試 Agent 已歸檔，profile 已刪除。第一次選模腳本過早讀取尚在 Loading 的型錄，已改為等待指定模型真正出現；這不是模型不可用。使用者自己的裝置仍需私下配對，Paseo 包裝的 Claude／Codex 仍缺個別對話驗證。本次紀錄不包含配對連結、憑證或對話正文。
 
@@ -60,7 +60,7 @@ Pi 的本次 daemon 兩輪複驗通過；其瀏覽器驗證見下方既有 Web R
 
 # 測試主機 B 併裝驗收：Paseo 0.1.4、Omnigent 0.3.5 → 0.3.6
 
-2026-10-25 在測試主機 B 的持久化容器安裝兩個公開 Git tag，執行 `pi-omnigent install-ui` 建置共用 Pi Web 0.10.0 介面，重啟工作負載。當次 Pod 就緒且重啟數為 0；Paseo daemon 由插件管理並可連線。初始化對話「Paseo 連線初始化」只建立一筆，重啟後仍存在。兩個 repo 的 GitHub `private` 欄位均為 `false`。
+2026-10-25 在測試主機 B 的持久化容器安裝兩個公開 Git tag，執行 `pi-omnigent install-ui` 建置共用 Pi Web 0.10.0 介面，重啟工作負載。當次容器就緒且重啟數為 0；Paseo daemon 由插件管理並可連線。初始化對話「Paseo 連線初始化」只建立一筆，重啟後仍存在。兩個 repo 的 GitHub `private` 欄位均為 `false`。
 
 - [Paseo v0.1.4 CI](https://github.com/WOOWTECH/pi-paseo-plugin/actions/runs/40158799457) 通過；[Omnigent v0.3.5 CI](https://github.com/WOOWTECH/pi-omnigent-plugin/actions/runs/40160314218) 的 Node 22.19、Node 22.23、原生 UI 與共用 UI 工作均通過。
 - 桌面版設定列按 **MCP → Omnigent → Paseo** 顯示；手機 390 px 選單含 `Paseo`，文件沒有水平溢出，兩者均無瀏覽器 JavaScript 錯誤。修正了 v0.3.4 實際顯示 `settings.paseo` 的標籤問題。
@@ -70,11 +70,11 @@ Pi 的本次 daemon 兩輪複驗通過；其瀏覽器驗證見下方既有 Web R
 - 測試主機 B 的 Claude Code 與 Codex 官方 CLI 均顯示未登入。實際兩輪驗收分別回報 `PROVIDER_AUTH_REQUIRED`、`PROVIDER_TURN_FAILED`，因此這兩個 provider **尚未通過測試主機 B 對話驗收**。Omnigent server 此容器亦尚未登入。
 - 此階段官方 relay 的配對連結已生成，但尚未在另一端完成 Connect；`relayVerified` 仍為 false。後續遠端實測見下方；Claude／Codex 仍需各自完成官方登入與對話驗收，才能將測試主機 B 標記為三種 provider 完整上線。
 
-同日將 Omnigent 升至公開 `v0.3.6`，其 [發行 CI](https://github.com/WOOWTECH/pi-omnigent-plugin/actions/runs/40161080957) 與 [main CI](https://github.com/WOOWTECH/pi-omnigent-plugin/actions/runs/40161080793) 均通過。測試主機 B 共用介面 receipt 為 `omnigent+paseo`，包含 `mcp`、`omnigent`、`paseo` 三個設定區，仍以固定 Pi Web commit 建置。新 Pod 就緒、重啟數 0，初始化對話與私人配對檔案均留存，Paseo daemon 可達。
+同日將 Omnigent 升至公開 `v0.3.6`，其 [發行 CI](https://github.com/WOOWTECH/pi-omnigent-plugin/actions/runs/40161080957) 與 [main CI](https://github.com/WOOWTECH/pi-omnigent-plugin/actions/runs/40161080793) 均通過。測試主機 B 共用介面 receipt 為 `omnigent+paseo`，包含 `mcp`、`omnigent`、`paseo` 三個設定區，仍以固定 Pi Web commit 建置。新容器就緒、重啟數 0，初始化對話與私人配對檔案均留存，Paseo daemon 可達。
 
 - 桌面與 390 px 手機重新驗證設定列、Paseo 分頁及無 JavaScript 錯誤；手機無水平溢出。
 - 分別從原生設定面板按「讀取 Claude Code／Codex／Pi 模型」，三次 API 均回傳 200 並更新介面；模型數為 17／8／53，模式數為 5／3／0。
-- 新 Pod 的 Pi provider 再次完成兩輪實際對話與測試 agent 歸檔，時間為 `2026-10-25T04:18:18Z`。Claude／Codex 登入仍待完成；relay 即時連線欄位未知，插件歷史驗證為 false。
+- 新容器的 Pi provider 再次完成兩輪實際對話與測試 agent 歸檔，時間為 `2026-10-25T04:18:18Z`。Claude／Codex 登入仍待完成；relay 即時連線欄位未知，插件歷史驗證為 false。
 
 另在全新隔離瀏覽器從測試主機 B 設定頁產生官方 `app.paseo.sh` 配對連結，按 Connect 後讀取插件建立的空驗收工作區。官方 Paseo 介面的模型選單顯示 Claude 17、Codex 8、Pi 53 個模型；選取 Pi 閘道模型 `gateway/model-b`，從遠端介面送出首輪與續聊，兩次都取得正確的 `HOST_B_REMOTE_OK` 回覆。測試 Agent 完成後為 idle，隨即歸檔；瀏覽器無 JavaScript 錯誤。該隔離瀏覽器的配對只用於測試，使用者自己的 Paseo 裝置仍須配對。Paseo 0.11.2 daemon 的即時 relay 欄位未提供布林連線狀態，而插件尚未將這次外部瀏覽器驗證寫入 `relayVerification`，因此 UI 的歷史驗證仍顯示 false；實際遠端對話結果以上述完整兩輪為準。
 
@@ -118,7 +118,7 @@ Pi 的本次 daemon 兩輪複驗通過；其瀏覽器驗證見下方既有 Web R
 - 官方 Paseo UI 選取 Codex 的 Default permissions 後，送出兩輪訊息並收到正確的記憶回覆；沒有 JavaScript 錯誤，測試 agent 已歸檔。
 - 外部 API 拒絕無效 JSON 400、內容類型 415、無效 action 400、超過 16 KiB 的 body 413，以及不可存取工作目錄 404；回應帶 `private, no-store` 與 `no-referrer`。
 
-外部驗收另發現既有 Nginx 登入代理會清空 Origin：直連插件後端為 403 的異站請求，經代理卻回傳 200。已在代理加入僅針對 Paseo API 的來源檢查，通過 `nginx -t`、重新部署並重跑原始重現；異站 Origin 與瀏覽器 cross-site 現在均回傳 403，且具有上述隱私標頭。原 ConfigMap 留存於私人部署備份；部署方式見 [代理來源防護](proxy-origin.md)。
+外部驗收另發現 Nginx 登入代理會清空 Origin：直連插件後端為 403 的異站請求，經代理卻回傳 200。已在代理加入僅針對 Paseo API 的來源檢查，通過 `nginx -t`、重新部署並重跑原始重現；異站 Origin 與瀏覽器 cross-site 現在均回傳 403，且具有上述隱私標頭。部署方式見 [代理來源防護](proxy-origin.md)。
 
 驗收範圍為 Linux 單一 Pi Web 使用者環境；尚未以長期 soak 或大量並行模型對話建立容量/SLA 承諾。狀態快取和歷史對話驗證不能代替目前 provider 登入、額度及實際連線。外部非合作寫入者的最後檔案 rename race、刻意逃離 session 的程序需由部署管理及 OS/容器隔離處理。
 
@@ -152,17 +152,17 @@ Paseo v0.1.5 與合併介面 v0.3.10 已部署驗證。舊版設定面板及獨�
 
 ## 測試主機 C／D／E 部署驗收（2026-10-25）
 
-Paseo v0.1.7 + Omnigent v0.3.12 已部署至測試主機 C、D；兩台都在重新啟動後重新驗收，原有配對及初始化對話保留。已透過插件設定頁配對官方 Paseo Web，實際選擇 Claude Code、Codex、Pi 的模型並完成兩輪對話及頁面重新載入。Claude Code 使用原有 Omnigent DeepSeek gateway；此結果不代表 Anthropic 訂閱登入已驗證。
+Paseo v0.1.7 + Omnigent v0.3.12 已部署至測試主機 C、D；兩台都在重新啟動後重新驗收，原有配對及初始化對話保留。已透過插件設定頁配對官方 Paseo Web，實際選擇 Claude Code、Codex、Pi 的模型並完成兩輪對話及頁面重新載入。Claude Code 使用既有的 Omnigent 閘道；此結果不代表 Anthropic 訂閱登入已驗證。
 
 手機設定頁的備註儲存、模型讀取，以及直向／橫向／小螢幕的觸控捲動回歸均通過。模型對話使用真實服務；長模型清單的版面測試以模擬資料搭配 Chromium 觸控模擬驗證，未使用實體手機。測試套件數量可能重疊；回覆耗時是單次樣本，不能視為負載基準。
 
 修正了 gateway 設定未沿用、啟動 PATH 代理指令遮蔽、無效的 daemon.name 設定、驗收錯誤狀態碼、重複建立驗收工作區，以及安裝資源錯誤缺乏診斷等問題。成功的新建置移除可重建的 `.next/cache`，原有可回復介面保留。
 
-測試主機 E 在使用者核准清理後，釋放約 1.74 GiB，保留既有資料與備份，完成相同公開版本安裝。官方 Paseo Web 實際選擇 Claude Code、Codex、Pi 的模型與支援的權限模式，三者均通過兩輪記憶回覆及重新載入，測試 agent 已歸檔。設定儲存、模型讀取及上述五種捲動案例也通過。Pod 重建及 daemon 重啟後可重新連線，原有登入／模型檔案、配對及兩個插件的初始化對話保留。
+測試主機 E 因儲存空間不足，先清出空間（保留既有資料與備份），再完成相同公開版本安裝。官方 Paseo Web 實際選擇 Claude Code、Codex、Pi 的模型與支援的權限模式，三者均通過兩輪記憶回覆及重新載入，測試 agent 已歸檔。設定儲存、模型讀取及上述五種捲動案例也通過。容器重建及 daemon 重啟後可重新連線，原有登入／模型檔案、配對及兩個插件的初始化對話保留。
 
-測試主機 E 在 15:45 UTC 的實測另外發現以下兩項部署限制；之後已完成 32 GiB 擴容、受控跨節點移動並恢復語音。以下保留當時的診斷紀錄：
+測試主機 E 在 15:45 UTC 的實測另外發現以下兩項部署限制；之後已擴充儲存空間、完成復原並恢復語音。以下保留當時的診斷紀錄：
 
-- Paseo 預設會在啟動時下載本機語音模型，曾把剩餘空間降至約 12 MiB。當時將 `features.dictation.enabled` 與 `features.voiceMode.enabled` 設為 `false`，清除本次安裝新增的兩個語音下載檔，回收約 736 MiB。當時文字對話驗證通過、剩餘約 747 MiB；本機聽寫與語音模式暫停。上游下載行為見 [Paseo 語音文件](https://paseo.sh/docs/voice.md)。
-- Pod 重建時曾被排到另一節點，而磁碟仍掛在原節點，造成 Multi-Attach 啟動失敗。將該工作負載暫時固定在既有掛載節點後，容器就緒並恢復服務。當時尚未處理 Longhorn 引擎；後續復原才解除這項限制。
+- Paseo 預設會在啟動時下載本機語音模型，在儲存空間有限的主機上曾使可用空間降到近乎耗盡。當時將 `features.dictation.enabled` 與 `features.voiceMode.enabled` 設為 `false`，並清除本次安裝新增的兩個語音下載檔以回收空間。當時文字對話驗證通過；本機聽寫與語音模式暫停。上游下載行為見 [Paseo 語音文件](https://paseo.sh/docs/voice.md)。
+- 容器重建時，新實例曾因儲存卷仍掛在原位置、無法同時掛載到新位置而啟動失敗。將該工作負載暫時固定在既有的掛載位置後，容器就緒並恢復服務；這項限制在後續復原後解除。
 
 以上僅驗證列出的文字對話與 UI 路徑，未進行所有模型、長時間負載或完整故障切換測試。Relay 驗證記錄代表已完成的官方瀏覽器測試，並非即時連線保證。

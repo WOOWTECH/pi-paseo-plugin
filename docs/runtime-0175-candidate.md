@@ -10,7 +10,7 @@ Agent Connect `0.1.27` 固定官方 npm CLI／server `0.17.5`，runtime revision
 
 先核對交付的 `SHA256SUMS`，將 `woowtech-pi-paseo-0.1.27.tgz` 解壓到新的空白目錄。使用 Node 22.19 以上、npm、git、procps 與 util-linux flock；建議保留至少 3 GB 可用空間。解壓後的 `package/scripts/candidate.mjs` 直接可用，無須執行 npm install 或套件 postinstall。
 
-以下路徑是示例；資料目錄必須是新的空白絕對路徑。既有主機仍在驗收時，等待該線交接後才在該主機操作。
+以下路徑是示例；資料目錄必須是新的空白絕對路徑。既有主機若仍在驗收，請等驗收完成並交接後，再在該主機操作。
 
 ```sh
 sha256sum --check SHA256SUMS

@@ -4,6 +4,8 @@ This is the Host A / Host B operator sequence for the separately reviewed site a
 
 Use the existing genuine canonical/human gate and exact published/deployed digest. A pending tag is rejected. Host A is `svc-00000001` / service9001; Host B is `svc-00000002` / service9002. A third host remains outside this adapter. All working directories below are new absolute private0700 directories; JSON inputs are0600. Run Python commands from the external `live-acceptance` directory specified below. These are explicit operator actions; none are run by installing this package or by the default local browser `check`.
 
+The service, workspace and host names and IDs in these materials (`svc-00000001`, `service9001`, `host-a`, `example-context` and similar) are placeholder values. A production canary run that uses these values is refused outright (fail closed); the real values are not stored in this repository.
+
 ## External adapter prerequisites and exact command location
 
 [production-adapters.json](production-adapters.json) inventories the required nonsecret external source bytes. It is a source lock, **not** a distribution archive, approval receipt or replacement for authenticated CI/human verification. Obtain the reviewed source bundle from the coordinating workspace/operator; it is not shipped in this repository or the npm package. Do not substitute handwritten adapter stubs or use the test fixture parent in production.
@@ -14,15 +16,15 @@ The reviewed deployment layout is:
 <coordinating-root>/
   live-acceptance/                         # Python/mjs files in the source lock
     canary-validation-sidecar-20261121-r3/  # real Pi Web locked MCP editor bundle
-    paas-odoo-ci/                          # canonical source checkout/verifier inputs
-  Woow_k3s_pi_agent_package/               # canonical root publication verifier
+    <release-gate-inputs>/                 # internal release gate source/verifier inputs (not published)
+  <image-publication-verifier>/            # the site's image publication script (not published)
   pi-paseo-production-multisession-20261121/ # reviewed standard 1b5a8765...
   pi-paseo-provider-canary-sidecar-20261121/ # guarded five-file harness de09f3fd...
 ```
 
 The production launcher resolves its parent at the fixed sibling path `../live-acceptance/canary_browser_transport.py`. The external assembly code also resolves the reviewed standard directory above, and the provider transport verifies the five-file harness against commit `de09f3fddbb5bef3a7468dec13fbbabbc5893e59`. Installing only this PR in an arbitrary directory does not satisfy those dependencies. Changing that layout or source pin requires updating and testing the adapter bundle; no arbitrary parent-command switch is provided.
 
-Other prerequisites are Python3 with PyYAML, Node22.19+, the site's existing authenticated canonical/registry/Odoo access, kube context `example-context`, and installed kubectl/Helm at `/data/pi-agent/home/.local/bin/`. The adapter reads the canonical PaaS workflow and approval scripts plus `tools/pi-tenant/inspect_ui_state.py`; the root verifier is `Woow_k3s_pi_agent_package/scripts/image-publication.py` (pinned SHA256 `93ac8618fe64329872681f1eb6a94146c249e101458ed8e8af72dc0bca19abd8`). The existing verifier checks these against authenticated workflow source. Credentials, live approvals, baselines, tokens, browser profiles and private evidence must never be committed here. No local HMAC secret export is needed.
+Other prerequisites are Python3 with PyYAML, Node22.19+, authenticated access to the internal release gate, the image registry and the site backend (none of these is published here), kube context `example-context`, and installed kubectl/Helm in the locations the external adapter expects. The adapter reads the release gate's workflow, approval and UI-state inspection scripts; the root publication verifier is the site's image publication script (pinned SHA256). The existing verifier checks these against authenticated workflow source. Credentials, live approvals, baselines, tokens, browser profiles and private evidence must never be committed here. No local HMAC secret export is needed.
 
 Check the adapter source lock locally before using that fixed deployment:
 
@@ -47,11 +49,11 @@ cd "$CANARY_ADAPTER_DIR"
 Set the actual installed Playwright, Chromium and pinned Craft paths; these paths are operator dependencies, not bundled executables:
 
 ```bash
-export SMART_PARITY_PLAYWRIGHT_MODULE="$CANARY_ROOT/pi-web-adapter/node_modules/playwright/index.mjs"
-export SMART_PARITY_CHROMIUM_EXECUTABLE_PATH=/data/pi-agent/home/.cache/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-linux64/chrome-headless-shell
+export SMART_PARITY_PLAYWRIGHT_MODULE=/path/to/node_modules/playwright/index.mjs
+export SMART_PARITY_CHROMIUM_EXECUTABLE_PATH=/path/to/chrome-headless-shell
 export SMART_PARITY_CRAFT_CLI="$CANARY_ROOT/live-acceptance/tools/craft-anything-cli"
 CANARY_CRAFT_CLI="$SMART_PARITY_CRAFT_CLI"
-# Set SMART_PARITY_NO_SANDBOX=1 only in the site's existing container setup that requires it.
+# Set SMART_PARITY_NO_SANDBOX=1 only in a container setup that requires it.
 node "$CANARY_STANDARD/tests/smart-parity/browser/production.mjs" check
 ```
 
@@ -130,7 +132,7 @@ Discovery output is retained in the private `provider-runner-RELEASE-UUID.log` a
 | Codex | First explicitly selected discovered model | Second distinct discovered model |
 | Pi | First explicitly selected discovered model | Second distinct discovered model |
 
-Sonnet → Haiku → Web Sonnet is the intended Claude direction on both production hosts, conditional on their own discovery. Root reports owned5164 Paseo hostb Sonnet-initial/Haiku-alternate backend PASS. That is selection evidence, not production execution or a fix for the preserved Haiku-initial greeting/noncompliance. Do not infer Host A / Host B IDs/modes from owned hosts, change product defaults, or swap models during a partially executed run. If a chosen model is absent, stop and report that actual discovery.
+Sonnet → Haiku → Web Sonnet is the intended Claude direction on both production hosts, conditional on their own discovery. An earlier backend run on a test host was reported to pass with Sonnet as the initial model and Haiku as the alternate. That is selection evidence, not production execution or a fix for the preserved Haiku-initial greeting/noncompliance. Do not infer Host A / Host B IDs/modes from test hosts, change product defaults, or swap models during a partially executed run. If a chosen model is absent, stop and report that actual discovery.
 
 ## 4. Each brand: backend, Web, isolation, owned-agent cleanup, final capture
 

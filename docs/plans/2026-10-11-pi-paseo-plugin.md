@@ -17,7 +17,7 @@
 - 首次啟用建立一個 onboarding conversation；重啟續接，完成後不重複建立。
 - 當前 Pi Web @agegr/pi-web 0.10.0；Node 22.23.3；Pi @earendil-works/pi-coding-agent 1.0.0；Claude Code 2.1.296；Codex 0.162.1。
 - Pi Web 真正的 HOME=/data/pi-agent/home，PI_CODING_AGENT_DIR=/data/pi-agent，PI_AGENT_DATA_DIR=/data/pi-agent。不得錯用 ~/.pi/agent 的空憑證。
-- Paseo 沒有在 PATH。既有 /data/pi-agent/paseo-boot.sh 使用舊版 0.8.0、另一個使用者，不能直接當作本插件成功。
+- Paseo 沒有在 PATH。容器內既有的 Paseo 啟動腳本使用舊版 0.8.0、另一個使用者，不能直接當作本插件成功。
 - 官方 npm 穩定版本本次查證為 @getpaseo/cli 0.11.2；鎖定經驗證版本，升級另外驗證。
 - Pi Web 插件 install/enable route 沒有啟動對話掛鉤；ctx.newSession 被取消。須提供主機整合才能符合立即啟動的要求。
 - 既有共用 runtime 專案（pi-agent-shared-runtime）只作參考，不修改其他任務的檔案。

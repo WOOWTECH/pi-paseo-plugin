@@ -1,6 +1,6 @@
 # 反向代理來源防護
 
-插件後端會拒絕異站 Origin 和瀏覽器跨站 API 請求。代理若先移除 Origin，後端便無法判斷原始來源。常見的 Nginx 登入代理會將 Host 改為 localhost，並清空 Origin（驗證用的測試主機即是如此）；部署時應在 Paseo API 的專用 location 加入來源檢查，再沿用原本的後端轉送設定。
+插件後端會拒絕異站 Origin 和瀏覽器跨站 API 請求。代理若先移除 Origin，後端便無法判斷原始來源。常見的 Nginx 登入代理會將 Host 改為 localhost，並清空 Origin；部署時應在 Paseo API 的專用 location 加入來源檢查，再沿用原本的後端轉送設定。
 
 以下是需加入現有 Nginx 配置的片段，不是完整配置。將 `https://pi.example.com` 換成正式 Pi Web origin，包括協定與非預設埠；不要使用任意 Origin 反射或萬用字元。
 
