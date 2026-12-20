@@ -52,13 +52,15 @@ function repairSemver(require,sdk) {
  const modules=path.join(sdk,'node_modules'),target=path.join(modules,'semver');
  // Look up the current layout on disk. Node may cache a parent's resolution
  // across two invocations in the same process.
- const resolved=packageDir(sdk,'semver');
+ const dist=path.join(sdk,'dist'),privateModules=path.join(dist,'node_modules');
+ const scoped=path.join(privateModules,'semver');
+ const resolved=packageDir(dist,'semver');
  if(!resolved)throw new Error('SDK_DEPENDENCY_UNSUPPORTED');
  const current=readJson(path.join(resolved,'package.json'));
  if(current.name!=='semver')throw new Error('SDK_PATCH_PATH_INVALID');
  if(require('semver').satisfies(current.version,'^7.8.6'))return;
  if(current.version!=='7.8.5')throw new Error('SDK_DEPENDENCY_UNSUPPORTED');
- for(const dir of [path.dirname(sdk),sdk,modules,target,resolved]) {
+ for(const dir of [path.dirname(sdk),sdk,modules,target,dist,privateModules,scoped,resolved]) {
   const entry=fs.lstatSync(dir,{throwIfNoEntry:false});
   if(entry&&!entry.isDirectory())throw new Error('SDK_PATCH_PATH_INVALID');
  }
@@ -66,16 +68,20 @@ function repairSemver(require,sdk) {
   replaceNestedDependency(source,target,'semver','7.8.5','7.8.6',sdk);
   return;
  }
- // A consumer can pin 7.8.5 and share it with Pi. Never replace that
- // consumer's directory. Install a private copy only into an absent slot.
- if(fs.lstatSync(target,{throwIfNoEntry:false}))throw new Error('SDK_PATCH_PATH_INVALID');
- fs.mkdirSync(modules,{recursive:true});
- const stage=fs.mkdtempSync(path.join(modules,'.semver-'));
+ // When Pi inherits 7.8.5, npm prunes an added sdk/node_modules entry on
+ // the next install without rerunning postinstall. Both of Pi's imports
+ // (core/package-manager and utils/version-check) live under dist. Scope
+ // the fallback there and leave the consumer's dependency tree untouched.
+ if(!fs.lstatSync(path.join(dist,'core/package-manager.js'),{throwIfNoEntry:false})?.isFile()||
+    fs.lstatSync(target,{throwIfNoEntry:false})||fs.lstatSync(scoped,{throwIfNoEntry:false}))
+  throw new Error('SDK_PATCH_PATH_INVALID');
+ fs.mkdirSync(privateModules,{recursive:true});
+ const stage=fs.mkdtempSync(path.join(privateModules,'.semver-'));
  try {
   const copy=path.join(stage,'semver');
   fs.cpSync(source,copy,{recursive:true});
   if(!dependenciesResolve(source,copy,supplied.dependencies))throw new Error('SDK_PATCH_DEPENDENCY_UNRESOLVED');
-  fs.renameSync(copy,target);
+  fs.renameSync(copy,scoped);
  } finally {fs.rmSync(stage,{recursive:true,force:true});}
 }
 export function repairSdkDependency(root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')) {

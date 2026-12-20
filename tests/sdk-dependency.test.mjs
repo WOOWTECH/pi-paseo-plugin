@@ -141,19 +141,25 @@ function inheritedSemver(t) {
  write(path.join(plugin,'package.json'),{dependencies:{semver:'7.8.6'}});
  const source=path.join(plugin,'node_modules/semver');
  fs.cpSync(path.dirname(createRequire(import.meta.url).resolve('semver/package.json')),source,{recursive:true});
- return {...f,plugin,parent,target,source};
+ const scoped=path.join(f.sdk,'dist/node_modules/semver');
+ write(path.join(f.sdk,'dist/core/package-manager.js'),'');
+ write(path.join(f.sdk,'dist/utils/version-check.js'),'');
+ return {...f,plugin,parent,target,source,scoped};
 }
 test('an SDK inheriting 7.8.5 gets its own copy without changing the consumer',t=>{
  const f=inheritedSemver(t);
  const before=fs.statSync(f.parent).ino;
  repairSdkDependency(f.plugin);
  const sdk=createRequire(path.join(f.sdk,'dist/core/package-manager.js'));
- assert.equal(sdk.resolve('semver'),path.join(f.target,'index.js'));
+ assert.equal(sdk.resolve('semver'),path.join(f.scoped,'index.js'));
+ const checker=createRequire(path.join(f.sdk,'dist/utils/version-check.js'));
+ assert.equal(checker.resolve('semver'),sdk.resolve('semver'));
+ assert.equal(fs.existsSync(f.target),false);
  assert.equal(sdk('semver/package.json').version,'7.8.6');
  assert.equal(sdk('semver').satisfies('7.8.6','^7.8.6'),true);
- const installed=fs.statSync(f.target).ino;
+ const installed=fs.statSync(f.scoped).ino;
  repairSdkDependency(f.plugin);
- assert.equal(fs.statSync(f.target).ino,installed);
+ assert.equal(fs.statSync(f.scoped).ino,installed);
  assert.equal(fs.statSync(f.parent).ino,before);
  assert.equal(versionAt(f.parent),'7.8.5');
  assert.equal(createRequire(path.join(f.root,'package.json'))('semver'),'parent');
@@ -170,6 +176,21 @@ test('inherited repair refuses an existing, broken or redirected private target'
   assert.throws(()=>repairSdkDependency(f.plugin),/SDK_PATCH_PATH_INVALID/);
   assert.equal(versionAt(f.parent),'7.8.5');
   assert.equal(fs.existsSync(path.join(f.root,'elsewhere/semver')),false);
+ }
+});
+test('the scoped fallback rejects a missing importer, occupied slot and redirected dist paths',t=>{
+ for(const kind of ['missing','occupied','dist','modules','dangling']) {
+  const f=inheritedSemver(t);
+  const dist=path.join(f.sdk,'dist'),modules=path.dirname(f.scoped),other=path.join(f.root,'outside');
+  if(kind==='missing')fs.unlinkSync(path.join(dist,'core/package-manager.js'));
+  if(kind==='occupied')fs.mkdirSync(f.scoped,{recursive:true});
+  if(kind==='dist'){fs.renameSync(dist,other);fs.symlinkSync(other,dist,'dir');}
+  if(kind==='modules'){fs.mkdirSync(other);fs.symlinkSync(other,modules,'dir');}
+  if(kind==='dangling'){fs.mkdirSync(modules);fs.symlinkSync(other,f.scoped,'dir');}
+  assert.throws(()=>repairSdkDependency(f.plugin),/SDK_PATCH_PATH_INVALID/);
+  assert.equal(versionAt(f.parent),'7.8.5');
+  assert.equal(fs.existsSync(path.join(other,'node_modules/semver')),false);
+  assert.equal(fs.existsSync(path.join(other,'semver')),false);
  }
 });
 test('an older Pi Web with its own 7.8.5 pin does not supply a semver repair',t=>{
