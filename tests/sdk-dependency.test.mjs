@@ -99,6 +99,131 @@ test('a root that does not pin minimatch, like the Pi Web host, keeps the SDK co
  assert.deepEqual(repairSdkDependency(f.root),{patched:true});
  assert.equal(versionAt(f.minimatch),'10.2.6');assert.equal(versionAt(f.target),'5.0.12');assert.equal(versionAt(f.targetUndici),'8.12.3');
 });
+function semverFixture(t,version,pin='7.8.6') {
+ const f=fixture(t);
+ const source=path.join(f.root,'node_modules/semver'),target=path.join(f.sdk,'node_modules/semver');
+ write(path.join(f.root,'package.json'),{dependencies:{semver:pin}});
+ fs.cpSync(path.dirname(createRequire(import.meta.url).resolve('semver/package.json')),source,{recursive:true});
+ if(pin!=='7.8.6')write(path.join(source,'package.json'),{name:'semver',version:pin});
+ write(path.join(target,'package.json'),{name:'semver',version});
+ write(path.join(target,'index.js'),'module.exports="original"');
+ return {...f,source,target,load:()=>createRequire(path.join(f.sdk,'package.json'))('semver')};
+}
+test('semver repair replaces 7.8.5 once and retains later stable 7.x releases',t=>{
+ for(const version of ['7.8.5','7.8.6','7.8.7','7.10.0','7.8.6+build.1']) {
+  const f=semverFixture(t,version);
+  repairSdkDependency(f.root);
+  if(version==='7.8.5')assert.equal(f.load().satisfies('7.8.6','^7.8.6'),true);
+  else assert.equal(f.load(),'original');
+  assert.equal(versionAt(f.target),version==='7.8.5'?'7.8.6':version);
+  const before=fs.statSync(f.target).ino;
+  repairSdkDependency(f.root);
+  assert.equal(fs.statSync(f.target).ino,before);
+ }
+});
+test('semver repair refuses unknown versions and a mismatched replacement',t=>{
+ for(const version of ['7.8.4','7.8.7-beta.1','8.0.0','7.08.6']) {
+  const f=semverFixture(t,version);
+  assert.throws(()=>repairSdkDependency(f.root),/SDK_DEPENDENCY_UNSUPPORTED/);
+  assert.equal(f.load(),'original');
+ }
+ const f=semverFixture(t,'7.8.5');
+ write(path.join(f.source,'package.json'),{name:'semver',version:'7.8.5'});
+ assert.throws(()=>repairSdkDependency(f.root),/SDK_PATCH_SOURCE_INVALID/);
+ assert.equal(f.load(),'original');
+});
+function inheritedSemver(t) {
+ const f=fixture(t),plugin=path.join(f.root,'node_modules/@woowtech/pi-paseo');
+ const parent=path.join(f.root,'node_modules/semver'),target=path.join(f.sdk,'node_modules/semver');
+ write(path.join(f.root,'package.json'),{dependencies:{semver:'7.8.5'}});
+ write(path.join(parent,'package.json'),{name:'semver',version:'7.8.5'});
+ write(path.join(parent,'index.js'),'module.exports="parent"');
+ write(path.join(plugin,'package.json'),{dependencies:{semver:'7.8.6'}});
+ const source=path.join(plugin,'node_modules/semver');
+ fs.cpSync(path.dirname(createRequire(import.meta.url).resolve('semver/package.json')),source,{recursive:true});
+ const scoped=path.join(f.sdk,'dist/node_modules/semver');
+ write(path.join(f.sdk,'dist/core/package-manager.js'),'');
+ write(path.join(f.sdk,'dist/utils/version-check.js'),'');
+ return {...f,plugin,parent,target,source,scoped};
+}
+test('an SDK inheriting 7.8.5 gets its own copy without changing the consumer',t=>{
+ const f=inheritedSemver(t);
+ const before=fs.statSync(f.parent).ino;
+ repairSdkDependency(f.plugin);
+ const sdk=createRequire(path.join(f.sdk,'dist/core/package-manager.js'));
+ assert.equal(sdk.resolve('semver'),path.join(f.scoped,'index.js'));
+ const checker=createRequire(path.join(f.sdk,'dist/utils/version-check.js'));
+ assert.equal(checker.resolve('semver'),sdk.resolve('semver'));
+ assert.equal(fs.existsSync(f.target),false);
+ assert.equal(sdk('semver/package.json').version,'7.8.6');
+ assert.equal(sdk('semver').satisfies('7.8.6','^7.8.6'),true);
+ const installed=fs.statSync(f.scoped).ino;
+ repairSdkDependency(f.plugin);
+ assert.equal(fs.statSync(f.scoped).ino,installed);
+ assert.equal(fs.statSync(f.parent).ino,before);
+ assert.equal(versionAt(f.parent),'7.8.5');
+ assert.equal(createRequire(path.join(f.root,'package.json'))('semver'),'parent');
+});
+test('inherited repair refuses an existing, broken or redirected private target',t=>{
+ for(const kind of ['directory','link','dangling','redirected modules']) {
+  const f=inheritedSemver(t);
+  if(kind==='directory')fs.mkdirSync(f.target);
+  else if(kind==='redirected modules') {
+   repairSdkDependency(f.root); // Settle unrelated repairs before moving the directory.
+   const modules=path.dirname(f.target),other=path.join(f.root,'elsewhere');
+   fs.renameSync(modules,other);fs.symlinkSync(other,modules,'dir');
+  } else fs.symlinkSync(kind==='link'?f.parent:f.parent+'.missing',f.target,'dir');
+  assert.throws(()=>repairSdkDependency(f.plugin),/SDK_PATCH_PATH_INVALID/);
+  assert.equal(versionAt(f.parent),'7.8.5');
+  assert.equal(fs.existsSync(path.join(f.root,'elsewhere/semver')),false);
+ }
+});
+test('the scoped fallback rejects a missing importer, occupied slot and redirected dist paths',t=>{
+ for(const kind of ['missing','occupied','dist','modules','dangling']) {
+  const f=inheritedSemver(t);
+  const dist=path.join(f.sdk,'dist'),modules=path.dirname(f.scoped),other=path.join(f.root,'outside');
+  if(kind==='missing')fs.unlinkSync(path.join(dist,'core/package-manager.js'));
+  if(kind==='occupied')fs.mkdirSync(f.scoped,{recursive:true});
+  if(kind==='dist'){fs.renameSync(dist,other);fs.symlinkSync(other,dist,'dir');}
+  if(kind==='modules'){fs.mkdirSync(other);fs.symlinkSync(other,modules,'dir');}
+  if(kind==='dangling'){fs.mkdirSync(modules);fs.symlinkSync(other,f.scoped,'dir');}
+  assert.throws(()=>repairSdkDependency(f.plugin),/SDK_PATCH_PATH_INVALID/);
+  assert.equal(versionAt(f.parent),'7.8.5');
+  assert.equal(fs.existsSync(path.join(other,'node_modules/semver')),false);
+  assert.equal(fs.existsSync(path.join(other,'semver')),false);
+ }
+});
+test('an older Pi Web with its own 7.8.5 pin does not supply a semver repair',t=>{
+ const f=semverFixture(t,'7.8.5','7.8.5');
+ repairSdkDependency(f.root);
+ assert.equal(f.load(),'original');
+});
+test('the installed Pi package manager loads the pinned semver after npm ci',()=>{
+ const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+ const sdk='node_modules/@earendil-works/pi-coding-agent';
+ const manager=path.join(repo,sdk,'dist/core/package-manager.js');
+ assert.ok(fs.statSync(manager).isFile());
+ const fromSdk=createRequire(manager);
+ const semver=fromSdk('semver');
+ assert.equal(fromSdk('semver/package.json').version,'7.8.6');
+ assert.equal(semver.maxSatisfying(['1.0.0','1.2.3','2.0.0'],'^1.0.0'),'1.2.3');
+ const lock=JSON.parse(fs.readFileSync(path.join(repo,'package-lock.json'))).packages;
+ assert.equal(JSON.parse(fs.readFileSync(path.join(repo,'package.json'))).dependencies.semver,'7.8.6');
+ assert.equal(lock[''].dependencies.semver,'7.8.6');
+ const fromPlugin=createRequire(import.meta.url);
+ assert.equal(fromPlugin('semver/package.json').version,'7.8.6');
+ assert.equal(lock['node_modules/semver'].version,'7.8.6');
+ assert.equal(lock[sdk+'/node_modules/semver'].version,'7.8.6');
+ // A version-only change to the nested manifest would still load the old code.
+ const pinned=path.dirname(fromPlugin.resolve('semver/package.json'));
+ const loaded=path.dirname(fromSdk.resolve('semver/package.json'));
+ assert.equal(fromSdk.resolve('semver'),path.join(loaded,'index.js'));
+ for(const file of fs.readdirSync(pinned,{recursive:true})) {
+  if(!file.endsWith('.js'))continue;
+  const expected=fs.readFileSync(path.join(pinned,file));
+  assert.ok(expected.equals(fs.readFileSync(path.join(loaded,file))),file);
+ }
+});
 test('the installed Pi SDK matches globs with the minimatch 11 that the lockfile records',async t=>{
  // npm ci installs Pi 1.0.0's shrinkwrapped copies; its postinstall must leave the tree npm audit reads.
  const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
