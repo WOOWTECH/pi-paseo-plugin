@@ -26,6 +26,10 @@ try {
  if(!fs.existsSync(path.join(host,'node_modules/next/dist/bin/next'))) {
   stage='dependencies';await runCommand('npm',['ci','--include=dev','--no-audit','--no-fund'],{cwd:host,env:{...env,NODE_ENV:'development'}});
  }
+ // Check the installation before repairSdkDependency can conceal a bad lock.
+ stage='semver';
+ const semverTest=await runCommand(process.execPath,['--test','--test-reporter=tap',path.join(root,'scripts/host-semver.test.mjs')],{cwd:host,env});
+ if(!/^# pass 1$/m.test(semverTest)||!/^# fail 0$/m.test(semverTest))throw new Error('Host semver verification failed');
  stage='tests';
  repairSdkDependency(host);
  if(temp) {
@@ -51,7 +55,7 @@ try {
   if(!process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH)await runCommand(process.execPath,['node_modules/playwright/cli.js','install','--with-deps','chromium'],{cwd:host,env});
   await runCommand(process.execPath,['e2e/paseo-mobile-scroll-runner.mjs'],{cwd:host,env});
  }
- console.log(JSON.stringify({passed:true,tests:count,build:'production',productionHttp,base:meta.baseCommit,patchSha256:meta.patchSha256}));
+ console.log(JSON.stringify({passed:true,tests:count+1,build:'production',productionHttp,base:meta.baseCommit,patchSha256:meta.patchSha256}));
 } catch {
  console.error(JSON.stringify({passed:false,stage,code:'HOST_VERIFICATION_FAILED'}));process.exitCode=1;
 } finally {

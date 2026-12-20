@@ -3,5 +3,5 @@
   "repository": "https://github.com/agegr/pi-web",
   "baseCommit": "6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068",
   "piWebVersion": "0.10.0",
-  "patchSha256": "da598b6dd52912b4bdf7c92bd594446980f330edf4c261bef677df6aed4748e9"
+  "patchSha256": "9f57d7df2fa235c0100cba648892ec335bedc3bc177888f216301f8b90ff1aae"
 }

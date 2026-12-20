@@ -1,6 +1,8 @@
 # Agent Connect
 
-`0.1.30-antigravity.0` 是未發布的研究候選，沿用 Paseo 0.18.1，新增 Antigravity 偵測及 Pi Web 顯示；程式行為與 `0.1.29-antigravity.0` 相同，只清除公開文件與測試資料中的內部部署與測試環境資訊，並刪除舊測試紀錄。上游 Paseo 的 Full access 預設、逐項許可、共用 MCP／skills、原生組合 patch、手動選用 session-home 與未完成的真人驗收，見[候選研究](docs/antigravity-research-zh-TW.md)。
+`0.1.31-antigravity.0` 沿用 Paseo 0.18.1，修正 Pi SDK 安裝後仍會載入 `semver` 7.8.5 的問題。插件直接固定 7.8.6，安裝後會修補 SDK 的私有副本。若 SDK 沿用父層的 7.8.5，會在 SDK 內建立副本，保留父層版本。使用 `--ignore-scripts` 會略過這一步。獨立 Pi Web 主機改用與組合版相同的 Pi SDK 1.4.0。[驗證紀錄](docs/validation.md) 說明如何核對安裝結果。
+
+上游 Paseo 的 Full access 預設、逐項許可、共用 MCP／skills、原生組合 patch、手動選用 session-home 與未完成的真人驗收，見[候選研究](docs/antigravity-research-zh-TW.md)。
 
 `0.1.28` 是 Paseo 0.18.1 的正式版（runtime revision `0.18.1-r1-5c179b2ea977`），固定官方 npm CLI／server 0.18.1。
 Agent Connect 的三個修補裡只有品牌識別換成 0.18.1 的雜湊；Tasks 註冊表與 PID 鎖的官方檔案和 0.17.5 逐位元組相同，停止流程的五個官方檔案也相同，所以停止預算不變。依賴樹除了 `@getpaseo/*` 之外維持 0.1.27 的版本。

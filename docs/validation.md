@@ -1,5 +1,13 @@
 > 本檔彙整歷次驗收紀錄；文中的「測試主機 A～E」是匿名代號，各指一台測試用主機，不對應任何公開服務或可連線的主機。
 
+# Pi SDK 私有 semver 修補（0.1.31-antigravity.0）
+
+Pi SDK 1.0.0 的 `npm-shrinkwrap.json` 固定 `semver` 7.8.5。即使專案鎖檔記錄 7.8.6，而且插件直接依賴 7.8.6，SDK 的套件管理器仍會優先載入自己的 7.8.5。現在由插件的 postinstall 用固定的 7.8.6 替換這份私有副本，保留已修正的穩定 7.x 版本。略過安裝腳本會略過修補。
+
+- 在乾淨目錄按 CI 設定執行 `npm ci` 後，用 `node --test tests/sdk-dependency.test.mjs` 驗證 SDK 的實際解析位置、版本、範圍運算及 JavaScript 檔案內容。另用 `node scripts/verify-package-install.mjs` 測試打包後的無開發依賴安裝，涵蓋空白專案和已固定 7.8.5 的專案，逐檔比對固定版的 JavaScript。Linux 上分別驗到 SDK 1.0.0 和 1.10.0 載入 7.8.6。
+- 若 SDK 會繼承父層的 7.8.5，修補器只在 SDK 內新增私有副本，保留父層版本、SDK 原始依賴宣告及消費端鎖檔。npm 10.9.9 的 `npm ls semver` 可能回報 7.8.6 不符合 SDK 指定的 7.8.5，或從安裝紀錄顯示 7.8.5。檢查時須從 SDK 路徑實際載入。
+- 上游 Pi Web 0.10.0 固定 7.8.5。這版獨立 host adapter 將 Pi SDK 由帶有 shrinkwrap 的 1.0.0 升至組合版採用的 1.4.0，並將 Pi Web 和 SDK 的 semver 一併固定到 7.8.6。主機回歸會在執行 repair 前，從兩處檢查安裝結果。原生安裝共用 Pi Web 的依賴，必須搭配更新過的組合補丁並重新建置。舊主機若仍只提供 7.8.5，就不會用它替換 SDK 的副本。
+
 # Pi SDK 私有 minimatch 修補：GHSA-g3hv-75wg-m249（2026-11-10）
 
 Pi SDK 1.0.0 的 npm-shrinkwrap.json 固定私有 `minimatch` 10.2.6，落在 GHSA-g3hv-75wg-m249 的受影響範圍（>=7.0.0 <11.0.1），`npm audit --omit=dev` 因此失敗。插件改為固定 `minimatch` 11.0.1；lockfile 內 SDK 的私有項目指向 11.0.1，`npm ci` 之後的安裝修補以插件副本替換 SDK 私有副本，與 `brace-expansion`、`undici` 相同。
