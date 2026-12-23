@@ -453,10 +453,11 @@ async function activateLocked(options, claimedReleases) {
       // Before the runtime install, so a host short of disk gets the retired copy's space back first.
       removeRetiredWebClient(locations());
       // A runtime already in place only gets its `paseo --version` check here, so the providers are probed meanwhile
-      // (still one `--version` after another, so at most two short processes at once on a small host). A first install
-      // (npm ci) never runs next to a provider install. The probe is
-      // always awaited before the runtime lock is released (finally below), so an install it makes stays under the lock.
-      if (runtimeReady(locations())) { launchersEarly = detectLaunchers({ installMissing: true }); launchersEarly.catch(() => {}); }
+      // (still one `--version` after another, so at most two short processes at once on a small host). This early probe
+      // only looks: it never installs a provider, so nothing is installed before the daemon's ownership is verified
+      // below, and a first install (npm ci) never runs next to a provider install. A provider it finds missing is
+      // installed by the full detection after those checks. It is always awaited before the runtime lock is released.
+      if (runtimeReady(locations())) { launchersEarly = detectLaunchers({ installMissing: false }); launchersEarly.catch(() => {}); }
       await installRuntime();
       let control = await resolveControl();
       let existing = await currentInstance(control);
@@ -469,7 +470,8 @@ async function activateLocked(options, claimedReleases) {
           if (existing) verifyInstanceOwnership(existing, control);
         }
       }
-      const launchers = await (launchersEarly || detectLaunchers({ installMissing: true }));
+      let launchers = launchersEarly ? await launchersEarly.catch(() => null) : null;
+      if (!launchers || Object.values(launchers).some(launcher => launcher?.startup === 'missing')) launchers = await detectLaunchers({ installMissing: true });
       if (existing) {
         verifyInstanceOwnership(existing, control);
         const configurationPending = readState().configurationPending === true;

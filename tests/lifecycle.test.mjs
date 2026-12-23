@@ -349,6 +349,50 @@ test('the supervisor keeps the code activate() already recorded and never turns 
   assert.equal(other.lastError.code, 'SUPERVISOR_FAILED');
 });
 
+test('the supervisor starts the daemon with activate({status:false}), so the start asks the daemon for its status once', async t => {
+  const f = fixture(t);
+  f.packages([root]);
+  const seen = [];
+  f.runtime.daemonRunning = async () => false;
+  f.runtime.activate = async options => { seen.push(options); return null; };
+  const supervising = f.load('src/supervisor.mjs').supervise();
+  const deadline = Date.now() + 5000;
+  while (seen.length < 1 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+  f.signals.emit('SIGTERM');
+  await supervising;
+  // The module runs in its own context, so its object literal has another Object prototype.
+  assert.equal(JSON.stringify(seen[0]), '{"status":false}');
+});
+
+test('a start the settings page began while the supervisor\'s attempt failed keeps its phase (no stale error over it)', async t => {
+  const f = fixture(t);
+  f.packages([root]);
+  // updateState as state.mjs does it: with expectUpdatedAt, write only while state.json still has that updatedAt.
+  let state = { phase: 'stopped', lastError: null, updatedAt: '2026-12-23T03:00:00.000Z' }, writes = 0;
+  f.runtime.readState = () => state;
+  f.runtime.updateState = (patch, { expectUpdatedAt } = {}) => {
+    if (expectUpdatedAt !== undefined && (state.updatedAt ?? null) !== expectUpdatedAt) return state;
+    writes++; return (state = { ...state, ...patch, updatedAt: new Date().toISOString() });
+  };
+  let attempts = 0;
+  f.runtime.activate = async () => {
+    attempts++;
+    // Meanwhile the page's own start took the runtime lock and recorded its phase; this attempt finds the lock busy.
+    state = { ...state, phase: 'installing', lastError: null, updatedAt: '2026-12-23T03:00:01.000Z' };
+    throw Object.assign(new Error('busy'), { code: 'RUNTIME_BUSY' });
+  };
+  const supervising = f.load('src/supervisor.mjs').supervise();
+  const deadline = Date.now() + 5000;
+  while (attempts < 1 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+  f.signals.emit('SIGTERM');
+  await supervising;
+  assert.equal(state.phase, 'installing');
+  assert.equal(state.lastError, null);
+  assert.equal(writes, 0);
+  // The failure itself is still written down for diagnosis.
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'supervisor-error.json'), 'utf8')).code, 'RUNTIME_BUSY');
+});
+
 test('ordinary host restart recovers an enabled unpaused package', async t => {
   const f = fixture(t);
   f.packages([root]);

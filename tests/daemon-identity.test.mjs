@@ -110,7 +110,7 @@ function fixture(t, { platform = process.platform } = {}) {
   if(spec==='./lifecycle-timeouts.mjs')return lifecycleTimeouts;
   if(spec==='./host-checks.mjs')return {checkProcessTable:async()=>processTableResult};
   if(spec==='./single-flight.mjs')return {singleFlight,daemonStatusWindow:createReadWindow()};
-  if(spec==='./provider-launchers.mjs')return {resolveProviderLaunchers:async()=>{hooks.launchers?.();return {};},configureProviders:previous=>previous||{}};
+  if(spec==='./provider-launchers.mjs')return {resolveProviderLaunchers:async(_loc,options)=>{hooks.launchers?.(options);return hooks.launcherResult?.(options)||{};},configureProviders:previous=>previous||{}};
   if(spec==='./process.mjs')return {findExecutable:()=>assert.fail('No npm install'),runProcess:async(_cmd,args,options)=>{if(args.length===2&&args[1]==='--version'){assert.equal(releaseOf(args[0]),root);await hooks.version?.();return layout.PASEO_VERSION;}used.cli.push({release:releaseOf(args[0]),command:args.slice(4).join(' ')});if(args.includes('pair')){const target=connectionTargets.connectionTarget(connectionTargets.connectionPreferences(loc).target);const hash='#offer='+Buffer.from(JSON.stringify({v:2,serverId:'srv_fixture12345',daemonPublicKeyB64:'public-key',relay:{endpoint:target.relayEndpoint,useTls:true},...(protectedOffers?{minimumSecurityMode:'protected'}:{})})).toString('base64url');return JSON.stringify({url:target.appUrl+'/'+hash,relayEnabled:true});}assert.ok(args.includes('start'));starts++;publish();return '{}';}};
   if(/\/node_modules\/@getpaseo\//.test(spec))used.modules.push({release:releaseOf(spec),module:spec.slice(spec.lastIndexOf('/')+1)});
   if(spec.endsWith('/daemon-instance.js'))return {readDaemonInstance:async()=>{const lock=loadInstance();hooks.read?.();return lock&&(processes.has(lock.pid)||state.processIdentity(lock.pid))?lock:null;},stopDaemonInstance:(home,options)=>{used.stoppedVia=releaseOf(spec);return upstream.stopDaemonInstance(home,options);}};
@@ -596,6 +596,20 @@ test('a ready runtime: provider detection starts before the paseo --version chec
  f.hooks.launchers=()=>{if(detectedWhilePending===null)detectedWhilePending=!versionDone;};
  assert.equal((await f.runtime.activate()).daemon.reachable,true);
  assert.equal(detectedWhilePending,true);f.keep();
+});
+
+test('the early provider probe never installs a provider',async t=>{
+ const f=fixture(t),calls=[];
+ f.hooks.launchers=options=>calls.push(options?.installMissing===true);
+ assert.equal((await f.runtime.activate()).daemon.reachable,true);
+ assert.deepEqual(calls,[false],'all providers present: one probe, which only looks');f.keep();
+});
+test('a provider the early probe finds missing is installed only by the full detection that follows the ownership checks',async t=>{
+ const g=fixture(t),later=[];
+ g.hooks.launchers=options=>later.push(options?.installMissing===true);
+ g.hooks.launcherResult=options=>options?.installMissing===true?{claude:{command:null,version:null,startup:'PROVIDER_INSTALL_FAILED'}}:{claude:{command:null,version:null,startup:'missing'}};
+ assert.equal((await g.runtime.activate()).daemon.reachable,true);
+ assert.deepEqual(later,[false,true]);g.keep();
 });
 
 test('the supervisor\'s activation asks the daemon for its status once, not twice; the default result is unchanged',async t=>{
