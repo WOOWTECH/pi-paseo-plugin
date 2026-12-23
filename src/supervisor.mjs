@@ -156,15 +156,19 @@ export async function supervise() {
     const running=await runtime.daemonRunning();
     if(stop)break;
     if(await unconfigured())break;
-    if(!initialized||!running) {await runtime.activate();initialized=true;}
+    if(!initialized||!running) {await runtime.activate({status:false});initialized=true;}
     // Not awaited: the daemon finishes a Pi catalog refresh on its own, so it must not hold up this loop or a stop.
     else refreshing??=runtime.refreshPiCatalogIfChanged().catch(()=>false).finally(()=>{refreshing=undefined;});
     if(stop)break;
     if(await unconfigured())break;
     retries=0;
    } catch(e) {
-    // Keep only an error class; providers and pairing output can carry credentials.
-    writeRecord(path.join(loc.stateDir,'supervisor-error.json'),{kind:e?.name||'Error',at:new Date().toISOString(),retry:++retries});
+    // Keep only an error class and a code; providers and pairing output can carry credentials.
+    const code=safeCode(e?.code)||'SUPERVISOR_FAILED',at=new Date().toISOString();
+    writeRecord(path.join(loc.stateDir,'supervisor-error.json'),{kind:e?.name||'Error',code,at,retry:++retries});
+    // activate() records its own failures in state.lastError; one that failed before it got there (or outside it) left
+    // the page showing "starting" with no reason. Never let this record replace the error itself.
+    try {if(runtime.readState().lastError?.code!==code)runtime.updateState({phase:'error',lastError:{code,at}});} catch { /* the retry below still runs */ }
    }
    await wait(Math.min(15000*Math.max(retries,1),60000));
   }
