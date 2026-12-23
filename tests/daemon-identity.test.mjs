@@ -1,5 +1,6 @@
 import * as connectionTargets from '../src/connection-targets.mjs';
 import * as onboarding from '../src/onboarding.mjs';
+import * as providerLaunchers from '../src/provider-launchers.mjs';
 import {seedPidFiles,seedPriorRelease,LOCK_0112} from './helpers/runtime-pid-files.mjs';
 import {loadPersistedConfig} from './helpers/paseo-config.mjs';
 import {createUpstreamStop,DaemonInstanceError,TerminalCleanupNotConfirmedError,RECORD_KINDS,UPSTREAM_MS,UPSTREAM_LIMITS,MODELED_PASEO_VERSION} from './helpers/upstream-stop.mjs';
@@ -110,7 +111,7 @@ function fixture(t, { platform = process.platform } = {}) {
   if(spec==='./lifecycle-timeouts.mjs')return lifecycleTimeouts;
   if(spec==='./host-checks.mjs')return {checkProcessTable:async()=>processTableResult};
   if(spec==='./single-flight.mjs')return {singleFlight,daemonStatusWindow:createReadWindow()};
-  if(spec==='./provider-launchers.mjs')return {resolveProviderLaunchers:async(_loc,options)=>{hooks.launchers?.(options);return hooks.launcherResult?.(options)||{};},configureProviders:previous=>previous||{}};
+  if(spec==='./provider-launchers.mjs')return {resolveProviderLaunchers:async(_loc,options)=>{hooks.launchers?.(options);return hooks.launcherResult?.(options)||{};},configureProviders:previous=>previous||{},PROVIDER_PACKAGES:providerLaunchers.PROVIDER_PACKAGES};
   if(spec==='./process.mjs')return {findExecutable:()=>assert.fail('No npm install'),runProcess:async(_cmd,args,options)=>{if(args.length===2&&args[1]==='--version'){assert.equal(releaseOf(args[0]),root);await hooks.version?.();return layout.PASEO_VERSION;}used.cli.push({release:releaseOf(args[0]),command:args.slice(4).join(' ')});if(args.includes('pair')){const target=connectionTargets.connectionTarget(connectionTargets.connectionPreferences(loc).target);const hash='#offer='+Buffer.from(JSON.stringify({v:2,serverId:'srv_fixture12345',daemonPublicKeyB64:'public-key',relay:{endpoint:target.relayEndpoint,useTls:true},...(protectedOffers?{minimumSecurityMode:'protected'}:{})})).toString('base64url');return JSON.stringify({url:target.appUrl+'/'+hash,relayEnabled:true});}assert.ok(args.includes('start'));starts++;publish();return '{}';}};
   if(/\/node_modules\/@getpaseo\//.test(spec))used.modules.push({release:releaseOf(spec),module:spec.slice(spec.lastIndexOf('/')+1)});
   if(spec.endsWith('/daemon-instance.js'))return {readDaemonInstance:async()=>{const lock=loadInstance();hooks.read?.();return lock&&(processes.has(lock.pid)||state.processIdentity(lock.pid))?lock:null;},stopDaemonInstance:(home,options)=>{used.stoppedVia=releaseOf(spec);return upstream.stopDaemonInstance(home,options);}};

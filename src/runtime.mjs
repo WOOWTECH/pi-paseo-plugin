@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { locations, readState, updateState, atomicJson, privateDirectory, withRuntimeLock, processIdentity, RuntimeError, assertSafePath } from './state.mjs';
 import { findExecutable, runProcess } from './process.mjs';
-import { resolveProviderLaunchers, configureProviders } from './provider-launchers.mjs';
+import { resolveProviderLaunchers, configureProviders, PROVIDER_PACKAGES } from './provider-launchers.mjs';
 import { providerReplyError } from './provider-reply.mjs';
 import { assistantEntries, latestAssistantCursor, chatResult } from './chat-result.mjs';
 import {DAEMON_STOP_TIMEOUT_MS,CLOSING_RECORDS_WARNING_AT} from './lifecycle-timeouts.mjs';
@@ -471,7 +471,9 @@ async function activateLocked(options, claimedReleases) {
         }
       }
       let launchers = launchersEarly ? await launchersEarly.catch(() => null) : null;
-      if (!launchers || Object.values(launchers).some(launcher => launcher?.startup === 'missing')) launchers = await detectLaunchers({ installMissing: true });
+      // Only a provider the full detection can install (PROVIDER_PACKAGES) sends it there; an optional command that is
+      // simply not on this host (Antigravity's agy) stays missing either way.
+      if (!launchers || Object.keys(PROVIDER_PACKAGES).some(provider => launchers[provider]?.startup === 'missing')) launchers = await detectLaunchers({ installMissing: true });
       if (existing) {
         verifyInstanceOwnership(existing, control);
         const configurationPending = readState().configurationPending === true;
