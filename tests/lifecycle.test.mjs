@@ -295,6 +295,60 @@ test('the supervisor poll never asks the daemon for its status and does not wait
   assert.equal(fs.existsSync(path.join(f.loc.stateDir, 'supervisor-error.json')), false);
 });
 
+test('a supervisor-side start failure that activate() did not record reaches state.lastError as a safe code', async t => {
+  const f = fixture(t);
+  f.packages([root]);
+  let state = { phase: 'installing', lastError: null };
+  f.runtime.readState = () => state;
+  f.runtime.updateState = patch => (state = { ...state, ...patch });
+  let attempts = 0;
+  // Failed before activate() could record anything (the runtime lock held elsewhere), with a message that must not leak.
+  f.runtime.activate = async () => { attempts++; throw Object.assign(new Error('secret-bearing detail'), { name: 'RuntimeError', code: 'RUNTIME_BUSY' }); };
+  const supervising = f.load('src/supervisor.mjs').supervise();
+  const deadline = Date.now() + 5000;
+  while (attempts < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+  f.signals.emit('SIGTERM');
+  await supervising;
+  assert.equal(state.phase, 'error');
+  assert.equal(state.lastError.code, 'RUNTIME_BUSY');
+  const record = JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'supervisor-error.json'), 'utf8'));
+  assert.equal(record.code, 'RUNTIME_BUSY');
+  assert.equal(JSON.stringify(record).includes('secret'), false);
+  assert.equal(JSON.stringify(state).includes('secret'), false);
+});
+
+test('the supervisor keeps the code activate() already recorded and never turns a free-form code into one', async t => {
+  const f = fixture(t);
+  f.packages([root]);
+  const recorded = { code: 'DAEMON_IDENTITY_UNSAFE', at: '2026-12-23T01:58:21.562Z' };
+  let state = { phase: 'error', lastError: recorded }, writes = 0;
+  f.runtime.readState = () => state;
+  f.runtime.updateState = patch => { writes++; state = { ...state, ...patch }; return state; };
+  let attempts = 0;
+  f.runtime.activate = async () => { attempts++; throw Object.assign(new Error('x'), { code: 'DAEMON_IDENTITY_UNSAFE' }); };
+  let supervising = f.load('src/supervisor.mjs').supervise();
+  let deadline = Date.now() + 5000;
+  while (attempts < 1 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+  f.signals.emit('SIGTERM');
+  await supervising;
+  assert.equal(writes, 0, 'activate() already recorded this failure');
+  assert.equal(state.lastError, recorded);
+  // An error without a usable code (a stray exception, a path in the code) is recorded as SUPERVISOR_FAILED.
+  const g = fixture(t);
+  g.packages([root]);
+  let other = { phase: 'installing', lastError: null };
+  g.runtime.readState = () => other;
+  g.runtime.updateState = patch => (other = { ...other, ...patch });
+  attempts = 0;
+  g.runtime.activate = async () => { attempts++; throw Object.assign(new Error('boom'), { code: '/home/user/.claude/x' }); };
+  supervising = g.load('src/supervisor.mjs').supervise();
+  deadline = Date.now() + 5000;
+  while (attempts < 1 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+  g.signals.emit('SIGTERM');
+  await supervising;
+  assert.equal(other.lastError.code, 'SUPERVISOR_FAILED');
+});
+
 test('ordinary host restart recovers an enabled unpaused package', async t => {
   const f = fixture(t);
   f.packages([root]);
@@ -718,6 +772,62 @@ test('#29: an enabled 0.11.2-era host, and an off recorded by a newer release, s
     assert.equal(f.calls.filter(row => row[0] === 'activate').length, 1, JSON.stringify(state));
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'host-registration.json'))).enabled, true, JSON.stringify(state));
   }
+});
+
+test('pi1 2026-12-23: start after a stop on a host whose state.json still holds the 0.11.2-era off starts the supervisor', async t => {
+  const f = fixture(t);
+  f.packages([root]);
+  // pi1 as found: October's state (Agent Connect 0.1.x on Paseo 0.11.2, owner never enabled it back then) and the
+  // registration that the settings page's stop wrote. The settings page then sends enable without a package list.
+  f.write('state', { version: 1, phase: 'disabled', desiredEnabled: false, installedVersion: '0.11.2' });
+  f.write('host-registration', { enabled: false, packageRoot: root, cwd: f.loc.home });
+  const host = f.load('src/host-api.mjs'), supervisor = f.load('src/supervisor.mjs');
+  const started = await host.lifecycle({ action: 'enable', cwd: f.loc.home });
+  assert.equal(started.phase, 'starting', 'the page is told the start was scheduled');
+  assert.equal(f.calls.filter(row => row[0] === 'spawn').length, 1, 'a supervisor was started');
+  const registration = JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'host-registration.json')));
+  assert.deepEqual([registration.enabled, registration.legacyOffResolved], [true, true]);
+  assert.equal(supervisor.packageEnabled(f.loc), true, 'the started supervisor does not read the old off and exit');
+  // The next boot keeps it on.
+  await host.restore();
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'host-registration.json'))).enabled, true);
+  assert.equal(supervisor.packageEnabled(f.loc), true);
+});
+
+test('pi1 2026-12-23: stop then start from the settings page on a 0.11.2-era host ends with Paseo starting', async t => {
+  const f = fixture(t);
+  f.packages([root]);
+  // An enabled registration that no lifecycle of this release has rewritten yet (no boot in between), and the old off.
+  f.write('state', { version: 1, phase: 'disabled', desiredEnabled: false, installedVersion: '0.11.2' });
+  f.write('host-registration', { enabled: true, packageRoot: root, cwd: f.loc.home });
+  const host = f.load('src/host-api.mjs'), supervisor = f.load('src/supervisor.mjs');
+  const registration = () => JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'host-registration.json')));
+  assert.equal((await host.lifecycle({ action: 'stop' })).phase, 'disabled');
+  assert.equal(supervisor.packageEnabled(f.loc), false, 'the stop is an off');
+  assert.equal((await host.lifecycle({ action: 'enable', cwd: f.loc.home })).phase, 'starting');
+  assert.equal(f.calls.filter(row => row[0] === 'spawn').length, 1);
+  assert.deepEqual([registration().enabled, registration().legacyOffResolved], [true, true]);
+  assert.equal(supervisor.packageEnabled(f.loc), true);
+  // Another stop and start keeps working, and a boot keeps it on.
+  assert.equal((await host.lifecycle({ action: 'stop' })).phase, 'disabled');
+  assert.equal((await host.lifecycle({ action: 'enable' })).phase, 'starting');
+  assert.equal((await host.restore()).phase, 'starting');
+  assert.equal(supervisor.packageEnabled(f.loc), true);
+});
+
+test('#29 kept: a stop, or an enable that Pi\'s package settings refuse, does not resolve the 0.11.2-era off', async t => {
+  const f = fixture(t);
+  f.packages([root]);
+  f.write('state', { version: 1, phase: 'disabled', desiredEnabled: false, installedVersion: '0.11.2' });
+  f.write('host-registration', { enabled: true, packageRoot: root, cwd: f.loc.home });
+  const host = f.load('src/host-api.mjs');
+  const registration = () => JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'host-registration.json')));
+  assert.equal((await host.lifecycle({ action: 'stop' })).phase, 'disabled');
+  assert.equal(registration().legacyOffResolved, undefined);
+  assert.equal((await host.lifecycle({ action: 'enable', packages: [{ ...enabledPackages[0], disabled: true }] })).phase, 'disabled');
+  assert.deepEqual([registration().enabled, registration().legacyOffResolved], [false, undefined]);
+  assert.equal((await host.restore()).phase, 'disabled');
+  assert.equal(f.calls.some(row => row[0] === 'spawn'), false);
 });
 
 test('#29: an explicit enable on a 0.11.2-era host that never booted this release starts it and resolves the old off', async t => {

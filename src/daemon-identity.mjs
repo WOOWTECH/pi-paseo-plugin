@@ -17,13 +17,34 @@ function privateDir(dir) {
  const s=assertSafePath(dir);
  if(!s?.isDirectory()||s.uid!==process.getuid()||(s.mode&0o777)!==0o700)fail('DAEMON_IDENTITY_UNSAFE');
 }
+// Agent Connect's own proof files (the owner marker, runtime.lock, the instance proof) are written 0600. A marker an
+// older release left with group bits (seen on pi1, 2026-12-23: .pi-paseo-owner.json 0660 from a setgid data volume
+// under umask 002) made every start fail DAEMON_IDENTITY_UNSAFE for good. Such a file is narrowed to 0600 in place, on
+// the inode that was checked, but only when nothing outside this user can have reached it: its directory is private
+// (0700, this user), it is this user's regular file with one link, and "other" has no bit at all. Anything else
+// (other read or write, another owner, a link, a group bit outside a private directory) still fails closed.
+function repairOwnerOnlyMode(file,before) {
+ const parent=assertSafePath(path.dirname(file)),uid=process.getuid();
+ if(!parent?.isDirectory()||parent.uid!==uid||(parent.mode&0o777)!==0o700)return false;
+ if(!before?.isFile()||before.uid!==uid||before.nlink!==1||(before.mode&0o007)||!(before.mode&0o070))return false;
+ let fd;
+ try {fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);} catch {return false;}
+ try {
+  const opened=fs.fstatSync(fd);
+  if(!sameInode(before,opened)||!opened.isFile()||opened.uid!==uid||opened.nlink!==1||(opened.mode&0o007))return false;
+  fs.fchmodSync(fd,0o600);
+  return sameInode(opened,assertSafePath(file));
+ } finally {fs.closeSync(fd);}
+}
 // Upstream Paseo creates paseo.pid with open(path,'wx') and no mode, so under umask 002 (Ubuntu's
 // default for a user with a private group) it is 0664. Group write is harmless only because the
 // file's own directory is verified private first (0700, this user): no other account can reach the
 // file. Other-write still fails closed, and the proof files this plugin writes stay owner-only.
 function safeJson(file,{proof=false,privateParent=false}={}) {
  if(privateParent)privateDir(path.dirname(file));
- const before=assertSafePath(file),forbidden=proof?0o077:privateParent?0o002:0o022;
+ const forbidden=proof?0o077:privateParent?0o002:0o022;
+ let before=assertSafePath(file);
+ if(proof&&(before?.mode&0o077)&&repairOwnerOnlyMode(file,before))before=assertSafePath(file);
  if(!before?.isFile()||before.uid!==process.getuid()||before.nlink!==1||(before.mode&forbidden)||before.size>65536)fail('DAEMON_IDENTITY_UNSAFE');
  const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
  try {
