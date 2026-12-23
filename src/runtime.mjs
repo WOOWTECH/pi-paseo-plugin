@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { locations, readState, updateState, atomicJson, privateDirectory, withRuntimeLock, processIdentity, RuntimeError, assertSafePath } from './state.mjs';
 import { findExecutable, runProcess } from './process.mjs';
 import { resolveProviderLaunchers, configureProviders } from './provider-launchers.mjs';
+import { PROVIDER_PACKAGES } from './provider-packages.mjs';
 import { providerReplyError } from './provider-reply.mjs';
 import { assistantEntries, latestAssistantCursor, chatResult } from './chat-result.mjs';
 import {DAEMON_STOP_TIMEOUT_MS,CLOSING_RECORDS_WARNING_AT} from './lifecycle-timeouts.mjs';
@@ -353,6 +354,13 @@ async function applyAgentCollaboration(enabled) {
     return 'restart-required';
   }
 }
+// Paseo 0.18.1 turns dictation on unless told otherwise (speech-config-resolver.js DICTATION_ENABLED_BY_DEFAULT), and
+// its first start then downloads the local speech model (about 630 MB) into <PASEO_HOME>/models/local-speech. Agent
+// Connect ships it off on every platform: features.dictation.enabled=false unless the owner has set a value (true stays
+// true; README "語音聽寫"). PASEO_DICTATION_ENABLED in the daemon's environment still overrides the file, as upstream reads it first.
+function dictationSetting(dictation) {
+  return typeof dictation?.enabled === 'boolean' ? dictation : { ...dictation, enabled: false };
+}
 /** The plugin's keys merged into a config as its release's readPersistedConfig returned it. */
 function managedConfig(config, port, launchers) {
   const loc = locations();
@@ -370,7 +378,7 @@ function managedConfig(config, port, launchers) {
     ...config, $schema: 'https://paseo.sh/schemas/paseo.config.v1.json', version: 1,
     daemon: { ...daemon, listen, hostnames: ['localhost', '127.0.0.1', '.localhost'], relay: { ...config.daemon?.relay, enabled: true }, mcp: collaborationMcp(config.daemon?.mcp, typeof config.daemon?.mcp?.injectIntoAgents === 'boolean' ? config.daemon.mcp.injectIntoAgents : connectionPreferences(loc).agentCollaboration) },
     agents: { ...config.agents, providers, metadataGeneration: config.agents?.metadataGeneration || { providers: [] } },
-    features: { ...config.features, webUi: { ...config.features?.webUi, enabled: true } },
+    features: { ...config.features, webUi: { ...config.features?.webUi, enabled: true }, dictation: dictationSetting(config.features?.dictation) },
     log: { ...config.log, console: { level: 'warn' }, file: { level: 'warn', path: 'daemon.log', rotate: { maxSize: '5m', maxFiles: 2 } } },
   };
   return { config: targetConfiguration(merged, connectionPreferences(loc).target), providersChanged };
@@ -436,12 +444,21 @@ export async function activate(options = {}) {
 }
 async function activateLocked(options, claimedReleases) {
   return withRuntimeLock(async () => {
-    ensureOwnedHome(); updateState({ desiredEnabled: true, phase: 'installing', lastError: null });
+    let launchersEarly = null;
     try {
+      // Inside the try: a home this installation cannot claim (DAEMON_NOT_OWNED) is a failed start the page must be able
+      // to name, not one that leaves the last phase standing.
+      ensureOwnedHome(); updateState({ desiredEnabled: true, phase: 'installing', lastError: null });
       if (Number(process.versions.node.split('.')[0]) < 22) throw new RuntimeError('NODE_VERSION_UNSUPPORTED');
       await recordProcessTable();
       // Before the runtime install, so a host short of disk gets the retired copy's space back first.
       removeRetiredWebClient(locations());
+      // A runtime already in place only gets its `paseo --version` check here, so the providers are probed meanwhile
+      // (still one `--version` after another, so at most two short processes at once on a small host). This early probe
+      // only looks: it never installs a provider, so nothing is installed before the daemon's ownership is verified
+      // below, and a first install (npm ci) never runs next to a provider install. A provider it finds missing is
+      // installed by the full detection after those checks. It is always awaited before the runtime lock is released.
+      if (runtimeReady(locations())) { launchersEarly = detectLaunchers({ installMissing: false }); launchersEarly.catch(() => {}); }
       await installRuntime();
       let control = await resolveControl();
       let existing = await currentInstance(control);
@@ -454,7 +471,10 @@ async function activateLocked(options, claimedReleases) {
           if (existing) verifyInstanceOwnership(existing, control);
         }
       }
-      const launchers = await detectLaunchers({ installMissing: true });
+      let launchers = launchersEarly ? await launchersEarly.catch(() => null) : null;
+      // Only a provider the full detection can install (PROVIDER_PACKAGES) sends it there; an optional command that is
+      // simply not on this host (Antigravity's agy) stays missing either way.
+      if (!launchers || Object.keys(PROVIDER_PACKAGES).some(provider => launchers[provider]?.startup === 'missing')) launchers = await detectLaunchers({ installMissing: true });
       if (existing) {
         verifyInstanceOwnership(existing, control);
         const configurationPending = readState().configurationPending === true;
@@ -494,8 +514,11 @@ async function activateLocked(options, claimedReleases) {
       await rememberOwnedInstance(locations(), healthy, verify, observation);
       updateState({ lastDiagnostic: { checkedAt: new Date().toISOString(), daemonReachable: true, providers: result.providers.map(row => ({ provider: row.provider, status: row.status })) } });
       claimedReleases(await claimOldReleases(locations()));
-      return status();
+      // The supervisor does not read this result: one more daemon status request would only make Paseo run every
+      // provider's --version again while the settings page is waiting for its own status answer.
+      return options.status === false ? null : status();
     } catch (error) { updateState({ phase: error.code === 'RESTART_REQUIRED' ? 'restart_required' : 'error', lastError: { code: safeCode(error), at: new Date().toISOString() } }); throw new RuntimeError(safeCode(error)); }
+    finally { await launchersEarly?.catch(() => {}); }
   }, { timeoutMs: options.lockTimeoutMs || 360000 });
 }
 const TERMINAL_CLEANUP_NOT_CONFIRMED = 'TERMINAL_CLEANUP_NOT_CONFIRMED';
@@ -647,8 +670,10 @@ async function readStatus() {
     }
   }
   const phase = state.phase === 'running' && !daemon.running ? 'stopped' : state.phase || 'not_installed';
+  // Why the last start did not finish, for a page to show: only a code (the class of failure), never a message.
+  const errorCode = (phase === 'error' || phase === 'restart_required') && /^[A-Z][A-Z0-9_]{0,63}$/.test(state.lastError?.code || '') ? state.lastError.code : null;
   // version: the managed Paseo release installed for the next start (0.11.2 only before 0.17.4 is installed).
-  return { installed, version: runtimeReady(loc) ? PASEO_VERSION : control.root ? control.version : null, enabled: state.desiredEnabled === true, phase, daemon, providers, chatVerified: state.acceptance?.passed === true, pairingAvailable: fs.existsSync(path.join(locations().stateDir, 'pairing.private.json')), agentCollaboration: agentCollaborationEnabled(), diagnosticCode, warnings: statusWarnings(state, daemon), state };
+  return { installed, version: runtimeReady(loc) ? PASEO_VERSION : control.root ? control.version : null, enabled: state.desiredEnabled === true, phase, daemon, providers, chatVerified: state.acceptance?.passed === true, pairingAvailable: fs.existsSync(path.join(locations().stateDir, 'pairing.private.json')), agentCollaboration: agentCollaborationEnabled(), diagnosticCode, errorCode, warnings: statusWarnings(state, daemon), state };
 }
 export async function diagnose() {
   await recordProcessTable();

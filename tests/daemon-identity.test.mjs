@@ -1,5 +1,6 @@
 import * as connectionTargets from '../src/connection-targets.mjs';
 import * as onboarding from '../src/onboarding.mjs';
+import * as providerPackages from '../src/provider-packages.mjs';
 import {seedPidFiles,seedPriorRelease,LOCK_0112} from './helpers/runtime-pid-files.mjs';
 import {loadPersistedConfig} from './helpers/paseo-config.mjs';
 import {createUpstreamStop,DaemonInstanceError,TerminalCleanupNotConfirmedError,RECORD_KINDS,UPSTREAM_MS,UPSTREAM_LIMITS,MODELED_PASEO_VERSION} from './helpers/upstream-stop.mjs';
@@ -95,7 +96,7 @@ function fixture(t, { platform = process.platform } = {}) {
   exit:pid=>{processes.delete(pid);},
   releaseLock:lock=>{const current=loadInstance();if(current&&current.pid===lock.pid&&current.startedAt===lock.startedAt)fs.unlinkSync(pidFile);}});
  let reloads=0,reloadResult={appliedPaths:['agents.providers'],restartRequiredPaths:[],overrideControlledPaths:[]},daemonStatusExtra={};
- const client={reloadDaemonConfig:async()=>{reloads++;return reloadResult;},getDaemonStatus:async()=>({pid:loadInstance().pid+1,providers:[],relay:{enabled:true},...daemonStatusExtra}),close:async()=>{}};
+ const client={reloadDaemonConfig:async()=>{reloads++;return reloadResult;},getDaemonStatus:async()=>(hooks.status?.(),{pid:loadInstance().pid+1,providers:[],relay:{enabled:true},...daemonStatusExtra}),close:async()=>{}};
  const source=new URL('../src/runtime.mjs',import.meta.url);
  const code=ts.transpileModule(fs.readFileSync(source,'utf8'),{fileName:source.pathname+'.ts',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
  const module={exports:{}};
@@ -110,8 +111,9 @@ function fixture(t, { platform = process.platform } = {}) {
   if(spec==='./lifecycle-timeouts.mjs')return lifecycleTimeouts;
   if(spec==='./host-checks.mjs')return {checkProcessTable:async()=>processTableResult};
   if(spec==='./single-flight.mjs')return {singleFlight,daemonStatusWindow:createReadWindow()};
-  if(spec==='./provider-launchers.mjs')return {resolveProviderLaunchers:async()=>({}),configureProviders:previous=>previous||{}};
-  if(spec==='./process.mjs')return {findExecutable:()=>assert.fail('No npm install'),runProcess:async(_cmd,args,options)=>{if(args.length===2&&args[1]==='--version'){assert.equal(releaseOf(args[0]),root);return layout.PASEO_VERSION;}used.cli.push({release:releaseOf(args[0]),command:args.slice(4).join(' ')});if(args.includes('pair')){const target=connectionTargets.connectionTarget(connectionTargets.connectionPreferences(loc).target);const hash='#offer='+Buffer.from(JSON.stringify({v:2,serverId:'srv_fixture12345',daemonPublicKeyB64:'public-key',relay:{endpoint:target.relayEndpoint,useTls:true},...(protectedOffers?{minimumSecurityMode:'protected'}:{})})).toString('base64url');return JSON.stringify({url:target.appUrl+'/'+hash,relayEnabled:true});}assert.ok(args.includes('start'));starts++;publish();return '{}';}};
+  if(spec==='./provider-launchers.mjs')return {resolveProviderLaunchers:async(_loc,options)=>{hooks.launchers?.(options);return hooks.launcherResult?.(options)||{};},configureProviders:previous=>previous||{}};
+  if(spec==='./provider-packages.mjs')return providerPackages;
+  if(spec==='./process.mjs')return {findExecutable:()=>assert.fail('No npm install'),runProcess:async(_cmd,args,options)=>{if(args.length===2&&args[1]==='--version'){assert.equal(releaseOf(args[0]),root);await hooks.version?.();return layout.PASEO_VERSION;}used.cli.push({release:releaseOf(args[0]),command:args.slice(4).join(' ')});if(args.includes('pair')){const target=connectionTargets.connectionTarget(connectionTargets.connectionPreferences(loc).target);const hash='#offer='+Buffer.from(JSON.stringify({v:2,serverId:'srv_fixture12345',daemonPublicKeyB64:'public-key',relay:{endpoint:target.relayEndpoint,useTls:true},...(protectedOffers?{minimumSecurityMode:'protected'}:{})})).toString('base64url');return JSON.stringify({url:target.appUrl+'/'+hash,relayEnabled:true});}assert.ok(args.includes('start'));starts++;publish();return '{}';}};
   if(/\/node_modules\/@getpaseo\//.test(spec))used.modules.push({release:releaseOf(spec),module:spec.slice(spec.lastIndexOf('/')+1)});
   if(spec.endsWith('/daemon-instance.js'))return {readDaemonInstance:async()=>{const lock=loadInstance();hooks.read?.();return lock&&(processes.has(lock.pid)||state.processIdentity(lock.pid))?lock:null;},stopDaemonInstance:(home,options)=>{used.stoppedVia=releaseOf(spec);return upstream.stopDaemonInstance(home,options);}};
   if(spec.endsWith('/dist/utils/client.js'))return {connectToDaemon:async()=>client};
@@ -564,6 +566,126 @@ test('group write is accepted only inside a verified private home; other write n
  await assert.rejects(f.runtime.activate(),{code:'DAEMON_IDENTITY_UNSAFE'});
  fs.chmodSync(f.pidFile,0o664);assert.equal((await f.runtime.activate()).daemon.reachable,true);
  assert.equal(f.starts(),0);f.keep();
+});
+
+test('a start this installation cannot claim is recorded and status names it (errorCode)',async t=>{
+ const f=fixture(t),marker=path.join(f.loc.paseoHome,'.pi-paseo-owner.json');
+ state.atomicJson(marker,{installationId:'another-installation',home:f.loc.paseoHome});
+ await assert.rejects(f.runtime.activate(),{code:'DAEMON_NOT_OWNED'});
+ assert.equal(state.readState().phase,'error');assert.equal(state.readState().lastError?.code,'DAEMON_NOT_OWNED');
+ const snapshot=await f.runtime.status();
+ assert.equal(snapshot.phase,'error');assert.equal(snapshot.errorCode,'DAEMON_NOT_OWNED');
+ assert.equal(f.starts(),0);f.keep();
+});
+
+test('status carries errorCode only while the last start failed or waits for a restart',async t=>{
+ const f=fixture(t),marker=path.join(f.loc.paseoHome,'.pi-paseo-owner.json');
+ fs.chmodSync(marker,0o664);
+ await assert.rejects(f.runtime.activate(),{code:'DAEMON_IDENTITY_UNSAFE'});
+ assert.equal((await f.runtime.status()).errorCode,'DAEMON_IDENTITY_UNSAFE');
+ fs.chmodSync(marker,0o600);
+ const healthy=await f.runtime.activate();
+ assert.equal(healthy.phase,'running');assert.equal(healthy.errorCode,null);
+ // A code that is not a plain identifier never reaches a page.
+ state.updateState({phase:'error',lastError:{code:'not a code: /home/x',at:new Date().toISOString()}});
+ assert.equal((await f.runtime.status()).errorCode,null);f.keep();
+});
+
+// Start latency (2026-12-23): with the runtime in place, the providers are probed while `paseo --version` runs.
+test('a ready runtime: provider detection starts before the paseo --version check has finished',async t=>{
+ const f=fixture(t);let versionDone=false,detectedWhilePending=null,release;
+ f.hooks.version=()=>new Promise(resolve=>{release=()=>{versionDone=true;resolve();};setTimeout(release,50);});
+ f.hooks.launchers=()=>{if(detectedWhilePending===null)detectedWhilePending=!versionDone;};
+ assert.equal((await f.runtime.activate()).daemon.reachable,true);
+ assert.equal(detectedWhilePending,true);f.keep();
+});
+
+test('the early provider probe never installs a provider',async t=>{
+ const f=fixture(t),calls=[];
+ f.hooks.launchers=options=>calls.push(options?.installMissing===true);
+ assert.equal((await f.runtime.activate()).daemon.reachable,true);
+ assert.deepEqual(calls,[false],'all providers present: one probe, which only looks');f.keep();
+});
+test('a provider the early probe finds missing is installed only by the full detection that follows the ownership checks',async t=>{
+ const g=fixture(t),later=[];
+ g.hooks.launchers=options=>later.push(options?.installMissing===true);
+ g.hooks.launcherResult=options=>options?.installMissing===true?{claude:{command:null,version:null,startup:'PROVIDER_INSTALL_FAILED'}}:{claude:{command:null,version:null,startup:'missing'}};
+ assert.equal((await g.runtime.activate()).daemon.reachable,true);
+ assert.deepEqual(later,[false,true]);g.keep();
+});
+
+test('the supervisor\'s activation asks the daemon for its status once, not twice; the default result is unchanged',async t=>{
+ const f=fixture(t);let statusRequests=0;f.hooks.status=()=>{statusRequests++;};
+ const quiet=await f.runtime.activate({status:false});
+ assert.equal(quiet,null);assert.equal(statusRequests,1,'the reachability check only');
+ assert.equal(state.readState().phase,'running');
+ statusRequests=0;
+ const full=await f.runtime.activate();
+ assert.equal(full.daemon.reachable,true);assert.equal(full.phase,'running');f.keep();
+});
+
+// pi1, 2026-12-23: the owner marker an October release wrote on a setgid data volume under umask 002 was 0660.
+// Paseo itself started in 5 s, but every activation failed DAEMON_IDENTITY_UNSAFE and retried for good.
+test('pi1: a 0660 owner marker from an older release is narrowed to 0600 in place and the daemon is adopted',async t=>{
+ const f=fixture(t),marker=path.join(f.loc.paseoHome,'.pi-paseo-owner.json');
+ fs.chmodSync(marker,0o660);const before=fs.statSync(marker),bytes=fs.readFileSync(marker);
+ const result=await f.runtime.activate();
+ assert.equal(result.daemon.reachable,true);assert.equal(result.phase,'running');assert.equal(f.starts(),0);
+ const after=fs.statSync(marker);
+ assert.equal(after.mode&0o777,0o600);assert.equal(after.ino,before.ino,'the same file, not a replacement');assert.deepEqual(fs.readFileSync(marker),bytes);
+ assert.equal(state.readState().lastError,null);f.keep();
+});
+
+test('group-only modes on the instance proof and the runtime lock are narrowed the same way',async t=>{
+ const f=fixture(t);await f.runtime.activate();
+ fs.chmodSync(f.proofFile,0o640);
+ assert.equal((await f.runtime.activate()).daemon.reachable,true);
+ assert.equal(fs.statSync(f.proofFile).mode&0o777,0o600);
+ // runtime.lock is this process's own lock: a group bit on it (an older writer) is narrowed while it is held.
+ await state.withRuntimeLock(async()=>{
+  const lock=path.join(f.loc.stateDir,'runtime.lock');fs.chmodSync(lock,0o660);
+  await f.identity.observeOwnedInstance(f.loc,f.initial,()=>{});
+  assert.equal(fs.statSync(lock).mode&0o777,0o600);
+ });
+ assert.equal(f.starts(),0);f.keep();
+});
+
+for(const [name,change]of [
+ ['an owner marker other users can read (0664)',m=>{fs.chmodSync(m,0o664);}],
+ ['an owner marker other users can write (0662)',m=>{fs.chmodSync(m,0o662);}],
+ ['a public owner marker (0644)',m=>{fs.chmodSync(m,0o644);}],
+ ['a hardlinked 0660 owner marker',m=>{fs.chmodSync(m,0o660);fs.linkSync(m,m+'.link');}],
+])test(name+' still fails closed and keeps its mode',async t=>{
+ const f=fixture(t),marker=path.join(f.loc.paseoHome,'.pi-paseo-owner.json');
+ change(marker);const mode=fs.statSync(marker).mode&0o777,bytes=fs.readFileSync(marker);
+ await assert.rejects(f.runtime.activate(),{code:'DAEMON_IDENTITY_UNSAFE'});
+ assert.equal(fs.statSync(marker).mode&0o777,mode);assert.deepEqual(fs.readFileSync(marker),bytes);
+ assert.equal(state.readState().lastError?.code,'DAEMON_IDENTITY_UNSAFE','the reason is recorded for the page');
+ assert.equal(f.starts(),0);f.keep();
+});
+
+test('a 0660 owner marker is not narrowed when its directory is not private',async t=>{
+ const f=fixture(t),marker=path.join(f.loc.paseoHome,'.pi-paseo-owner.json');
+ fs.chmodSync(marker,0o660);fs.chmodSync(f.loc.paseoHome,0o750);
+ // Probed where the identity check decides alone, as for the PID file above: activation re-applies 0700 when it writes config.json.
+ await assert.rejects(state.withRuntimeLock(()=>f.identity.observeOwnedInstance(f.loc,f.initial,()=>{})),{code:'DAEMON_IDENTITY_UNSAFE'});
+ assert.equal(fs.statSync(marker).mode&0o777,0o660);
+ fs.chmodSync(f.loc.paseoHome,0o700);f.keep();
+});
+
+// The 0660 marker on pi1 came from an older writer. This release's writers set 0600 explicitly, so umask 002 (and a
+// setgid parent, as on pi1's data volume) cannot give a new owner marker, instance proof or runtime lock a group bit.
+test('the owner marker, the instance proof and the runtime lock are created 0600 under umask 002',async t=>{
+ const f=fixture(t),marker=path.join(f.loc.paseoHome,'.pi-paseo-owner.json'),previous=process.umask(0o002);
+ try {
+  fs.rmSync(marker);
+  state.atomicJson(marker,{installationId:state.readState().installationId,home:f.loc.paseoHome});
+  assert.equal(fs.statSync(marker).mode&0o777,0o600);
+  await state.withRuntimeLock(async()=>{assert.equal(fs.statSync(path.join(f.loc.stateDir,'runtime.lock')).mode&0o777,0o600);});
+  await f.runtime.activate();
+  assert.equal(fs.statSync(f.proofFile).mode&0o777,0o600);assert.equal(fs.statSync(marker).mode&0o777,0o600);
+ } finally {process.umask(previous);}
+ f.keep();
 });
 
 test('agent collaboration defaults off and reloads the running daemon without a restart', async t => {

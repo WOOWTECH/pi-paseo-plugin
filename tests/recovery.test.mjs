@@ -117,3 +117,17 @@ test('runtime acquisition refuses a symlinked lock without touching its target',
   assert.equal(fs.lstatSync(file).isSymbolicLink(), true);
   assert.equal(JSON.parse(fs.readFileSync(target)).token, 'external');
 });
+
+test('updateState with expectUpdatedAt writes only while state.json still has that updatedAt', t => {
+  fixture(t);
+  assert.equal(updateState({ phase: 'error' }, { expectUpdatedAt: '2026-01-01T00:00:00.000Z' }).phase, undefined, 'no state yet: only null matches');
+  assert.equal(fs.existsSync(path.join(process.env.PI_PASEO_STATE_DIR, 'state.json')), false);
+  const first = updateState({ phase: 'installing' }, { expectUpdatedAt: null });
+  assert.equal(first.phase, 'installing');
+  const stale = updateState({ phase: 'error', lastError: { code: 'RUNTIME_BUSY', at: first.updatedAt } }, { expectUpdatedAt: '2026-01-01T00:00:00.000Z' });
+  assert.deepEqual([stale.phase, readState().phase, readState().lastError], ['installing', 'installing', undefined]);
+  const current = updateState({ phase: 'error', lastError: { code: 'RUNTIME_BUSY', at: first.updatedAt } }, { expectUpdatedAt: first.updatedAt });
+  assert.deepEqual([current.phase, readState().lastError.code], ['error', 'RUNTIME_BUSY']);
+  // Without the option nothing changes for every other caller.
+  assert.equal(updateState({ phase: 'running' }).phase, 'running');
+});

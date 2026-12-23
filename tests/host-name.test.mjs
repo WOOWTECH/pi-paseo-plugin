@@ -114,3 +114,28 @@ test('malformed target preferences fail closed and remain available for diagnosi
   assert.equal(f.calls.saves, 0);
   assert.equal(fs.readFileSync(f.prefs, 'utf8'), '{invalid-display-preferences');
 });
+
+// Paseo 0.18.1 defaults dictation on and then downloads a ~630 MB speech model on the first start. Agent Connect turns it
+// off on every platform unless the owner has set it (owner decision 2026-12-23); the real 0.18.1 schema takes the key.
+test('dictation is written off when the owner has not set it, through the release\'s strict schema', async t => {
+  const f = fixture(t);
+  await f.runtime.writeConfig(6769, {});
+  assert.deepEqual(readRecord(f.configFile).features.dictation, { enabled: false });
+  assert.equal(readRecord(f.configFile).features.webUi.enabled, true);
+  // A config with other dictation settings but no switch gets the switch, and keeps the rest.
+  writeRecord(f.configFile, { version: 1, features: { dictation: { stt: { provider: 'local' } }, voiceMode: { enabled: false } } });
+  await f.runtime.writeConfig(6769, {});
+  const saved = readRecord(f.configFile).features;
+  assert.deepEqual(saved.dictation, { stt: { provider: 'local' }, enabled: false });
+  assert.deepEqual(saved.voiceMode, { enabled: false });
+  assert.deepEqual(actualConfig.readPersistedConfig(f.loc.paseoHome).features.dictation, saved.dictation, 'Paseo 0.18.1 reads it back unchanged');
+});
+
+test('an owner\'s own dictation choice is kept: true stays true and false stays false', async t => {
+  for (const enabled of [true, false]) {
+    const f = fixture(t);
+    writeRecord(f.configFile, { version: 1, features: { dictation: { enabled, stt: { provider: 'local' } } } });
+    await f.runtime.writeConfig(6769, {});
+    assert.deepEqual(readRecord(f.configFile).features.dictation, { enabled, stt: { provider: 'local' } }, String(enabled));
+  }
+});
