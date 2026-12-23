@@ -21,6 +21,8 @@ export const TASKS_0174_R2=Object.freeze({registrySha256:'f20ea6c51acf595a721489
 export const LOCK_0175_R1='8664f2c3f8f58c15b8ec264fec9b69c3bc443192efd60365212e532c811f4ce2';
 // Agent Connect 0.1.28 archive, including the exact installed 0.18.1 patch payload.
 export const LOCK_0181_R1='5c179b2ea977401acd8f163bee501d743b6e5491b27d1721bf9e3c8ba908b779';
+// Agent Connect 0.1.29-0.1.31-antigravity.0 archive (Native v0.2.22): the same 0.18.1 payload with cross-spawn 7.1.2.
+export const LOCK_0181_ANTIGRAVITY='0eab31a359a7707f1162d2a328371876ba89346b39c1cc20c25e0c898d529c6a';
 export const BRAND_0181_R1=Object.freeze({original:'df1036143bbc96b15b2a84915bb7d0581a988bf5596d999cc076a39af25b8749',patched:'36aa84f51bd4cdce66d7b256efbf63c38df9cf292d7d3c9af8ec1c3e977db5bd',patchId:'c14144596cfe9040ad8ac9f30c186215f763896611adbb06772f3d036906d3a0',helperSha256:'036471982ccbbb5a7c3418631518025b245ac50e1c0b1a29c3824d16ba069733'});
 export const TASKS_0181_R1=Object.freeze({registrySha256:'f20ea6c51acf595a72148998547ab6edc8623275f3a36f86eb2dc51415f2098e',provenanceSha256:'d99accbcccfe8edcc7809e71c89a5565fe0411944bff659181fd07b8bd860442',patchId:'5a40143b1d2a62f101d6e1497c71c85e9ec629aee6da33a78c878c776e1211a2'});
 export const BRAND_0175_R1=Object.freeze({original:'a11dd0366089d25c57c71929c3d56d47dfef3d40cc272c010c4e08bc74d9ac19',patched:'4abdd2bc4f72d5865521b0d5adfca0743b6bd3a7cb8729df42f9b0baa635c523',patchId:'54f658b3f7885b521b6d664efbbd22b5f384c1878d36e45bb988de9ce9ac916b',helperSha256:'036471982ccbbb5a7c3418631518025b245ac50e1c0b1a29c3824d16ba069733'});
@@ -98,8 +100,9 @@ export function seedPriorRelease(loc,{generation='r4',version=generation==='r1'?
   fs.writeFileSync(path.join(path.dirname(brandFile),'pi-paseo-brand-identity.mjs'),brandHelper);
   if(hasTasks)seedReleasedTasks(root,tasks,version==='0.18.1'?{source:fileURLToPath(new URL('../../runtime/better-paseo/',import.meta.url))}:version==='0.17.5'&&generation==='r4'?{fixture:'better-paseo-0175-r4-7e7337.json.gz'}:version==='0.17.5'&&generation==='r3'?{fixture:'better-paseo-0175-r3-2b.json.gz'}:version==='0.17.5'&&generation==='r2'?{fixture:'better-paseo-0175-r2-a61.json.gz'}:{});
   if(version==='0.18.1'){
-   const lock=gunzipSync(fs.readFileSync(path.join(fixtures,'paseo-0.18.1/runtime-lock-0.1.28.json.gz')));
-   if(createHash('sha256').update(lock).digest('hex')!==LOCK_0181_R1)throw new Error('0.1.28 lock fixture changed');
+   const fixture=lockSha256===LOCK_0181_ANTIGRAVITY?'runtime-lock-0.1.31-antigravity.0.json.gz':'runtime-lock-0.1.28.json.gz';
+   const lock=gunzipSync(fs.readFileSync(path.join(fixtures,'paseo-0.18.1',fixture)));
+   if(createHash('sha256').update(lock).digest('hex')!==lockSha256)throw new Error(fixture+' changed');
    fs.writeFileSync(path.join(root,'package-lock.json'),lock);
   }
   const cli=path.join(root,'node_modules/@getpaseo/cli');fs.mkdirSync(cli,{recursive:true});

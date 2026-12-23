@@ -1,11 +1,14 @@
 # Agent Connect
 
-`0.1.32-antigravity.0` 沿用 0.1.31-antigravity.0（Paseo 0.18.1，runtime revision 不變），帶進正式線 0.1.29 的修正：
+`0.1.32-antigravity.0` 沿用 0.1.31-antigravity.0 的 Paseo 0.18.1（runtime revision 改為 `0.18.1-r1-650ff47586d4`，見最後一項），帶進正式線 0.1.29 的修正：
 - 先在設定頁停止、再按啟動，不會再卡在「啟動中」。0.1.31-antigravity.0 以前，停止後的明確啟用沒有記下 `legacyOffResolved`；主機的 `state.json` 若還留著 0.11.2 時代的關閉，背景 supervisor 就不啟動。#29 的規則照舊。
 - 舊版留下的身分檔（`daemon/.pi-paseo-owner.json`、`runtime.lock`、`daemon-instance.private.json`）只多了群組權限（例如 0660）時，在原檔改回 0600，不再永遠回報 `DAEMON_IDENTITY_UNSAFE`。其他人可讀或可寫、別人的檔案、硬連結、目錄不是本人 0700 時仍然拒絕。
 - 啟動失敗的原因寫進 `state.lastError`（只有安全代碼，其他一律 `SUPERVISOR_FAILED`），`status` 多一個 `errorCode` 欄位。
 - 語音聽寫預設關閉（見「語音聽寫」）；Paseo 0.18.1 本身預設開啟，第一次啟動就下載約 630 MB 的語音模型。
-- 啟動少等一點：runtime 已就緒時，provider 偵測和 `paseo --version` 同時進行；supervisor 的啟動不再多問一次 daemon 狀態。
+- 啟動少等一點：runtime 已就緒時，provider 偵測和 `paseo --version` 同時進行（提早的偵測只查看、不安裝；缺少的 provider 仍在 daemon 身分核對之後才安裝，沒裝 `agy` 不會多跑一次）；supervisor 的啟動不再多問一次 daemon 狀態。
+- supervisor 記錄啟動失敗時，不會蓋過設定頁在這之間開始的啟動。
+- runtime 依賴安全更新：`hono` 4.13.22→4.13.28（GHSA-fchq-xxfc-3c5m）、`parse5` 7.3.0→8.1.1（GHSA-wp8c-jm64-5g84），用 `runtime/package.json` 的 overrides 固定（`cross-spawn` 7.1.2 照舊）。`@getpaseo/server` 0.18.1 宣告 `parse5 ^7.3.0`，只在 OMP 表單解析用到 `parse()` 和預設樹狀結構；16 份表單 HTML 在 7.3.0 與 8.1.1 的解析結果相同。新的 runtime lock 和正式線 0.1.29 逐位元組相同。
+- runtime lock 改了，revision 變成 `0.18.1-r1-650ff47586d4`：升級後第一次啟動會在背景安裝新的 runtime（約 0.6–0.7 GB），仍在跑的舊 daemon 繼續由舊 release 控制、狀態顯示需要重新啟動，停止再啟動就換到新 release。0.1.29–0.1.31-antigravity.0（Native v0.2.22）的 `0.18.1-r1-0eab31a359a7` 和 0.1.28 的 `0.18.1-r1-5c179b2ea977` 都列入舊版清單（只認各自原本的 lock、收據與修補位元組）。
 
 `0.1.31-antigravity.0` 沿用 Paseo 0.18.1，修正 Pi SDK 安裝後仍會載入 `semver` 7.8.5 的問題。插件直接固定 7.8.6，安裝後會修補 SDK 的私有副本。若 SDK 沿用父層的 7.8.5，會在 SDK 內建立副本，保留父層版本。使用 `--ignore-scripts` 會略過這一步。獨立 Pi Web 主機改用與組合版相同的 Pi SDK 1.4.0。[驗證紀錄](docs/validation.md) 說明如何核對安裝結果。
 

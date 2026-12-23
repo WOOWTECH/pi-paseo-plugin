@@ -41,7 +41,10 @@ const TASKS_0175_R4=Object.freeze({registrySha256:'f20ea6c51acf595a72148998547ab
 const LOCK_0181_R1='5c179b2ea977401acd8f163bee501d743b6e5491b27d1721bf9e3c8ba908b779';
 const BRAND_0181_R1=Object.freeze({original:'df1036143bbc96b15b2a84915bb7d0581a988bf5596d999cc076a39af25b8749',patched:'36aa84f51bd4cdce66d7b256efbf63c38df9cf292d7d3c9af8ec1c3e977db5bd',patchId:'c14144596cfe9040ad8ac9f30c186215f763896611adbb06772f3d036906d3a0',helperSha256:'036471982ccbbb5a7c3418631518025b245ac50e1c0b1a29c3824d16ba069733'});
 const TASKS_0181_R1=Object.freeze({registrySha256:'f20ea6c51acf595a72148998547ab6edc8623275f3a36f86eb2dc51415f2098e',provenanceSha256:'d99accbcccfe8edcc7809e71c89a5565fe0411944bff659181fd07b8bd860442',patchId:'5a40143b1d2a62f101d6e1497c71c85e9ec629aee6da33a78c878c776e1211a2'});
+// Frozen Agent Connect 0.1.29-0.1.31-antigravity.0 (Native v0.2.22): 0.1.28's patches and payload with cross-spawn 7.1.2.
+const LOCK_0181_ANTIGRAVITY='0eab31a359a7707f1162d2a328371876ba89346b39c1cc20c25e0c898d529c6a';
 const priorReleases=[
+ {version:'0.18.1',generation:'r1',sha:LOCK_0181_ANTIGRAVITY,pid:PID_0174_R1,brand:BRAND_0181_R1,tasks:TASKS_0181_R1,recordedRevision:true,verifyLock:true},
  {version:'0.18.1',generation:'r1',sha:LOCK_0181_R1,pid:PID_0174_R1,brand:BRAND_0181_R1,tasks:TASKS_0181_R1,recordedRevision:true,verifyLock:true},
  {version:'0.17.5',generation:'r4',sha:LOCK_0175_R1,pid:PID_0174_R1,brand:BRAND_0175_R1,tasks:TASKS_0175_R4,recordedRevision:true},
  {version:'0.17.5',generation:'r3',sha:LOCK_0175_R1,pid:PID_0174_R1,brand:BRAND_0175_R1,tasks:TASKS_0175_R3,recordedRevision:true},
