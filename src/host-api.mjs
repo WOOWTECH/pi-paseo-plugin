@@ -40,7 +40,11 @@ export async function lifecycle(input={}) {
     const legacyOff=legacy&&!explicitEnable;
     const active=!explicitStop&&!legacyOff&&(explicitEnable||previous.enabled!==false)&&
       (Array.isArray(input.packages)?input.packages.some(enabledBinding):input.action==='restore'?packageEnabled(loc):true);
-    writeRecord(file,{enabled:active,packageRoot:path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),cwd:input.cwd||previous.cwd||loc.home,registeredAt:new Date().toISOString(),...(legacy||previous.legacyOffResolved===true?{legacyOffResolved:true}:{})});
+    // An explicit enable that turns Paseo on is the owner's newer decision, also after a stop: a stop writes
+    // enabled:false, so `legacy` above is false then, and 0.1.28 wrote this enable without the mark. The
+    // supervisor then still read the old off in state.json and never started (stuck at "starting", 2026-12-23).
+    const resolved=legacy||previous.legacyOffResolved===true||(explicitEnable&&active);
+    writeRecord(file,{enabled:active,packageRoot:path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),cwd:input.cwd||previous.cwd||loc.home,registeredAt:new Date().toISOString(),...(resolved?{legacyOffResolved:true}:{})});
     if (!active) {
       // A supervisor may still be finishing activate(). Deactivate only after it exits.
       const supervisor=await stopSupervisor();

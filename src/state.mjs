@@ -240,7 +240,8 @@ function acquireGuarded(file) {
   }
   return null;
 }
-export function updateState(patch) {
+/** With `expectUpdatedAt`, writes only while state.json still carries that updatedAt (null: none), checked under the lock. */
+export function updateState(patch, { expectUpdatedAt } = {}) {
   assertPublic(patch); const dir = locations().stateDir; privateDirectory(dir);
   const file = path.join(dir, 'state.lock'); const deadline = Date.now() + 3000; let release;
   while (!release) {
@@ -250,6 +251,7 @@ export function updateState(patch) {
   }
   try {
     const current = readState();
+    if (expectUpdatedAt !== undefined && (current.updatedAt ?? null) !== expectUpdatedAt) return current;
     const updated = { version: 1, installationId: randomUUID(), ...current, ...patch, updatedAt: new Date().toISOString() };
     atomicJson(path.join(dir, 'state.json'), updated); return updated;
   } finally { release(); }

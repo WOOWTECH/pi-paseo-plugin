@@ -9,7 +9,7 @@ import {patchPidLockSource,applyPidLockPatch,pidLockPatchReady,PID_LOCK_COPIES,O
 import {runtimeDirectory,markRuntimeReady,runtimeReady,previousRuntimeDirectory,priorRuntimeDirectory,priorRuntimeVersion,PRIOR_RUNTIME_REVISIONS,PASEO_VERSION,RUNTIME_REVISION} from '../src/runtime-layout.mjs';
 import {BRAND_SERVER_PATH} from '../src/brand-identity-patch.mjs';
 import {SMART_TASKS_REGISTRY_PATH,SMART_TASKS_DIRECTORY,SMART_TASKS_PATCH_ID,SMART_TASKS_PROVENANCE_SHA256} from '../src/smart-tasks-patch.mjs';
-import {seedPidFiles,seedPriorRelease,LOCK_0112,LOCK_0112_HONO,TASKS_0174_R2,TASKS_0175_R2,TASKS_0175_R3,TASKS_0175_R4} from './helpers/runtime-pid-files.mjs';
+import {seedPidFiles,seedPriorRelease,LOCK_0112,LOCK_0112_HONO,LOCK_0181_ANTIGRAVITY,TASKS_0174_R2,TASKS_0175_R2,TASKS_0175_R3,TASKS_0175_R4} from './helpers/runtime-pid-files.mjs';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const original=fs.readFileSync(new URL('./fixtures/paseo-'+PASEO_VERSION+'/pid-lock.js',import.meta.url),'utf8');
 const original0112=fs.readFileSync(new URL('./fixtures/paseo-0.11.2/pid-lock.js',import.meta.url),'utf8');
@@ -21,7 +21,7 @@ test('frozen official writer bytes patch deterministically and idempotently',()=
  const patched=patchPidLockSource(original);assert.equal(sha(patched),PATCHED_PID_LOCK_SHA256);
  assert.equal(patchPidLockSource(patched),patched);
  assert.throws(()=>patchPidLockSource(original+'\n'),{code:'PID_LOCK_SOURCE_MISMATCH'});
- assert.match(RUNTIME_REVISION,/^0\.18\.1-r1-0eab31a359a7$/);
+ assert.match(RUNTIME_REVISION,/^0\.18\.1-r1-650ff47586d4$/);
 });
 test('the 0.11.2 writer is never patched for this release; its frozen constants still describe r3/r4',()=>{
  assert.throws(()=>patchPidLockSource(original0112),{code:'PID_LOCK_SOURCE_MISMATCH'});
@@ -92,8 +92,8 @@ test('official release/refresh missing home semantics do not create a directory'
 
 // Every 0.11.2 release an earlier Agent Connect shipped: r4 is what 0.1.18-0.1.23 run.
 const SHIPPED=[['r4',LOCK_0112_HONO],['r3',LOCK_0112_HONO],['r3',LOCK_0112],['r2',LOCK_0112]];
-test('prior revisions include the frozen 0.18.1 release and earlier releases newest first',()=>{
- assert.deepEqual(PRIOR_RUNTIME_REVISIONS,['0.18.1-r1-5c179b2ea977','0.17.5-r4-8664f2c3f8f5','0.17.5-r3-8664f2c3f8f5','0.17.5-r2-8664f2c3f8f5','0.17.5-r1-8664f2c3f8f5','0.17.4-r2-a651f42711da','0.17.4-r1-a651f42711da',...SHIPPED.map(([generation,sha])=>`0.11.2-${generation}-${sha.slice(0,12)}`)]);
+test('prior revisions include the frozen 0.18.1 releases (antigravity line, then 0.1.28) and earlier releases newest first',()=>{
+ assert.deepEqual(PRIOR_RUNTIME_REVISIONS,['0.18.1-r1-0eab31a359a7','0.18.1-r1-5c179b2ea977','0.17.5-r4-8664f2c3f8f5','0.17.5-r3-8664f2c3f8f5','0.17.5-r2-8664f2c3f8f5','0.17.5-r1-8664f2c3f8f5','0.17.4-r2-a651f42711da','0.17.4-r1-a651f42711da',...SHIPPED.map(([generation,sha])=>`0.11.2-${generation}-${sha.slice(0,12)}`)]);
 });
 
 test('the previous 0.18.1 lock remains controllable only with its frozen receipt and patch bytes',t=>{
@@ -104,6 +104,21 @@ test('the previous 0.18.1 lock remains controllable only with its frozen receipt
  const brand=path.join(old,BRAND_SERVER_PATH),bytes=fs.readFileSync(brand);
  fs.appendFileSync(brand,'tampered');assert.equal(priorRuntimeDirectory(loc,oldRevision),null);
  fs.writeFileSync(brand,bytes);assert.equal(priorRuntimeDirectory(loc,oldRevision),old);
+});
+
+test('the 0.1.29-0.1.31-antigravity.0 lock (Native v0.2.22) remains controllable only with its own lock, receipt and patch bytes',t=>{
+ const {loc}=runtime(t),oldRevision='0.18.1-r1-0eab31a359a7';
+ const old=seedPriorRelease(loc,{version:'0.18.1',generation:'r1',lockSha256:LOCK_0181_ANTIGRAVITY});
+ assert.equal(path.basename(old),oldRevision);
+ assert.equal(priorRuntimeDirectory(loc,oldRevision),old);
+ assert.equal(priorRuntimeVersion(loc,oldRevision),'0.18.1');
+ const brand=path.join(old,BRAND_SERVER_PATH),bytes=fs.readFileSync(brand);
+ fs.appendFileSync(brand,'tampered');assert.equal(priorRuntimeDirectory(loc,oldRevision),null);
+ fs.writeFileSync(brand,bytes);assert.equal(priorRuntimeDirectory(loc,oldRevision),old);
+ // verifyLock: a release directory that kept the receipt but holds another lock is not this release.
+ const lockFile=path.join(old,'package-lock.json'),lock=fs.readFileSync(lockFile);
+ fs.appendFileSync(lockFile,' ');assert.equal(priorRuntimeDirectory(loc,oldRevision),null);
+ fs.writeFileSync(lockFile,lock);assert.equal(previousRuntimeDirectory(loc),old,'the newest verified earlier release');
 });
 
 test('the exact 0.17.5-r4 payload of Agent Connect 0.1.27 stays frozen for control, rollback, and tamper refusal',t=>{

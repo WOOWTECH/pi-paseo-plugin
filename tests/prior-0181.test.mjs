@@ -40,7 +40,8 @@ test('the current revision is never also treated as a previous release', () => {
 test('only the exact published 0.1.28 runtime verifies after a lock change', async t => {
   const { layout, loc, previous } = await fixture(t);
   assert.notEqual(layout.RUNTIME_REVISION, oldRevision);
-  assert.equal(layout.PRIOR_RUNTIME_REVISIONS[0], oldRevision);
+  // The antigravity line's own frozen 0.18.1 lock (0.1.29-0.1.31-antigravity.0) is the newest; 0.1.28's follows it.
+  assert.deepEqual(layout.PRIOR_RUNTIME_REVISIONS.slice(0, 2), ['0.18.1-r1-0eab31a359a7', oldRevision]);
   assert.equal(layout.priorRuntimeDirectory(loc, oldRevision), previous);
   assert.equal(layout.priorRuntimeVersion(loc, oldRevision), '0.18.1');
   assert.equal(layout.previousRuntimeDirectory(loc), previous);

@@ -3,13 +3,9 @@ import path from 'node:path';
 import { findExecutable, runProcess } from './process.mjs';
 import { privateDirectory } from './state.mjs';
 import { resolveClaudeGateway, configureClaudeGateway } from './claude-gateway.mjs';
+import { PROVIDER_PACKAGES } from './provider-packages.mjs';
 
-// Pins validated on a test host, checked against https://registry.npmjs.org before shipping.
-export const PROVIDER_PACKAGES = Object.freeze({
-  claude: Object.freeze({ name: '@anthropic-ai/claude-code', version: '2.1.270' }),
-  codex: Object.freeze({ name: '@openai/codex', version: '0.162.1' }),
-  pi: Object.freeze({ name: '@earendil-works/pi-coding-agent', version: '1.0.0' }),
-});
+export { PROVIDER_PACKAGES };
 const launchFailures = new Set(['COMMAND_UNAVAILABLE', 'COMMAND_FAILED', 'COMMAND_TIMEOUT', 'COMMAND_ABORTED', 'COMMAND_OUTPUT_LIMIT']);
 export function providersPrefix(loc) { return path.join(loc.home, '.local/share/pi-paseo/providers'); }
 function discoverCommand(name, env) {

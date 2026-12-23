@@ -308,6 +308,7 @@ test('runtime applies new private commands with the official reload API and repo
         return runtimeLayout.PASEO_VERSION;
       },
     };
+    if (spec === './provider-packages.mjs') return { PROVIDER_PACKAGES };
     if (spec === './provider-launchers.mjs') return {
       configureProviders,
       resolveProviderLaunchers: (loc, options) => { flags.push(options.installMissing); return resolveProviderLaunchers(loc, { ...options, discover: f.discover, run: f.run }); },
@@ -338,7 +339,9 @@ test('runtime applies new private commands with the official reload API and repo
   assert.equal(fs.existsSync(f.prefix), false);
   assert.equal((await runtime.activate()).daemon.running, true);
   const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-  assert.deepEqual(flags, [false, true]);
+  // diagnose looks; activate's early probe (the runtime is ready) only looks too; the full detection after the
+  // ownership checks installs the missing ones.
+  assert.deepEqual(flags, [false, false, true]);
   assert.equal(f.calls.filter(c => c.command === f.npm).length, 2);
   assert.deepEqual(config.agents.providers.claude.command, [path.join(f.prefix, 'node_modules/.bin/claude')]);
   assert.deepEqual(config.agents.providers.codex.command, [path.join(f.prefix, 'node_modules/.bin/codex')]);
