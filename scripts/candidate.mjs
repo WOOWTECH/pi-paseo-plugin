@@ -17,7 +17,7 @@ try {
  if(process.platform!=='linux')fail('CANDIDATE_LINUX_ONLY');
  if(!['prepare','start','stop','status','target','pair'].includes(action)||!rawRoot||!path.isAbsolute(rawRoot)||extra.length)fail('CANDIDATE_USAGE');
  // Keep the existing RC gate and allow only this explicitly reviewed candidate.
- if(!version.includes('-rc.')&&version!=='0.1.31-antigravity.0')fail('CANDIDATE_REQUIRES_PRERELEASE');
+ if(!version.includes('-rc.')&&version!=='0.1.32-antigravity.0')fail('CANDIDATE_REQUIRES_PRERELEASE');
  if(action==='target'&&!['paseo','woowtech','apporo'].includes(value))fail('CANDIDATE_TARGET_REQUIRED');
  if(action==='pair'&&value!=='--reveal')fail('CANDIDATE_PRIVATE_PAIR_REQUIRES_REVEAL');
  if(!['pair','target'].includes(action)&&value!==undefined)fail('CANDIDATE_USAGE');

@@ -22,17 +22,17 @@ test('candidate CLI accepts only the reviewed Antigravity exception alongside th
     return JSON.parse(child.stderr).code;
   };
   const absent=path.join(temp,'absent');
-  for(const version of ['0.1.31-antigravity.0','0.1.28-rc.1']){
+  for(const version of ['0.1.32-antigravity.0','0.1.28-rc.1']){
     setVersion(version);
     assert.equal(call('status',absent),'CANDIDATE_PREPARE_REQUIRED');
     assert.equal(fs.existsSync(absent),false);
   }
-  for(const version of ['0.1.31','0.1.31-antigravity.1','0.1.31-antigravity.0.1','0.1.29-antigravity.0','0.1.30-antigravity.0','0.1.32-antigravity.0','0.1.31-beta.1','0.1.31-antigravity.0+build']){
+  for(const version of ['0.1.31','0.1.31-antigravity.1','0.1.31-antigravity.0.1','0.1.29-antigravity.0','0.1.30-antigravity.0','0.1.31-antigravity.0','0.1.33-antigravity.0','0.1.31-beta.1','0.1.31-antigravity.0+build']){
     setVersion(version);
     assert.equal(call('prepare',absent),'CANDIDATE_REQUIRES_PRERELEASE',version);
     assert.equal(fs.existsSync(absent),false);
   }
-  setVersion('0.1.31-antigravity.0');
+  setVersion('0.1.32-antigravity.0');
   const nonempty=path.join(temp,'nonempty');fs.mkdirSync(nonempty);fs.writeFileSync(path.join(nonempty,'keep'),'sentinel');
   assert.equal(call('prepare',nonempty),'CANDIDATE_DIRECTORY_NOT_EMPTY');
   assert.equal(fs.readFileSync(path.join(nonempty,'keep'),'utf8'),'sentinel');
@@ -44,7 +44,7 @@ test('candidate CLI accepts only the reviewed Antigravity exception alongside th
   const link=path.join(temp,'link');fs.symlinkSync(nonempty,link,'dir');
   assert.equal(call('prepare',link),'UNSAFE_SYMLINK');
   const occupied=path.join(temp,'occupied'),bin=path.join(occupied,'bin');fs.mkdirSync(bin,{recursive:true});
-  fs.writeFileSync(path.join(occupied,'.agent-connect-candidate.json'),JSON.stringify({kind:'agent-connect-isolated-candidate',root:occupied,packageVersion:'0.1.31-antigravity.0',port:12345}));
+  fs.writeFileSync(path.join(occupied,'.agent-connect-candidate.json'),JSON.stringify({kind:'agent-connect-isolated-candidate',root:occupied,packageVersion:'0.1.32-antigravity.0',port:12345}));
   const touched=path.join(temp,'agy-was-run');
   fs.writeFileSync(path.join(bin,'agy'),`#!/bin/sh\ntouch '${touched}'\nexit 0\n`,{mode:0o700});
   assert.equal(call('start',occupied),'CANDIDATE_AGY_ON_PATH');
