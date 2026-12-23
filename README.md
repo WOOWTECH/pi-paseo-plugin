@@ -1,5 +1,12 @@
 # Agent Connect
 
+`0.1.29` 是 0.1.28 的修正版（同一份 Paseo 0.18.1 runtime，revision 不變）：
+- 先在設定頁停止、再按啟動，不會再卡在「啟動中」。0.1.28 在停止後的明確啟用沒有記下 `legacyOffResolved`，主機的 `state.json` 若還留著 0.11.2 時代（0.1.4–0.1.23）的關閉，背景 supervisor 就讀到舊的關閉而不啟動。#29 的規則照舊：沒有任何明確操作時，舊的關閉仍是關閉。
+- 舊版留下的身分檔（`daemon/.pi-paseo-owner.json`、`runtime.lock`、`daemon-instance.private.json`）只多了群組權限（例如 setgid 資料卷在 umask 002 下建的 0660）時，在原檔（同一個 inode）改回 0600，不再永遠回報 `DAEMON_IDENTITY_UNSAFE`。只在所在目錄是本人 0700、檔案是本人的一般檔、只有一個連結、「其他人」沒有任何權限時才修；其他人可讀或可寫、別人的檔案、硬連結仍然拒絕。
+- 啟動失敗的原因會留在狀態：supervisor 那一側的失敗也寫進 `state.lastError`（只有安全代碼，例如 `DAEMON_IDENTITY_UNSAFE`、`RUNTIME_BUSY`，其他一律 `SUPERVISOR_FAILED`），`status` 多一個 `errorCode` 欄位（只在 `error`／`restart_required` 時有值）。
+- 語音聽寫預設關閉（見「語音聽寫」）。Paseo 0.18.1 本身預設開啟，第一次啟動就下載約 630 MB 的語音模型。
+- 啟動少等一點：runtime 已就緒時，provider 的 `--version` 偵測和 `paseo --version` 檢查同時進行；supervisor 的啟動不再多問一次 daemon 狀態（每問一次 Paseo 就對每個 provider 再跑一次 `--version`）。隔離 HOME 實測，按啟動到狀態顯示 running 約少 1 秒。
+
 `0.1.28` 是 Paseo 0.18.1 的正式版（runtime revision `0.18.1-r1-5c179b2ea977`），固定官方 npm CLI／server 0.18.1。
 Agent Connect 的三個修補裡只有品牌識別換成 0.18.1 的雜湊；Tasks 註冊表與 PID 鎖的官方檔案和 0.17.5 逐位元組相同，停止流程的五個官方檔案也相同，所以停止預算不變。依賴樹除了 `@getpaseo/*` 之外維持 0.1.27 的版本。
 修正 [#29](https://github.com/WOOWTECH/pi-paseo-plugin/issues/29)：從 0.1.4–0.1.23（Paseo 0.11.2）升級時，從沒開過的 Paseo 會被打開；現在沿用舊版記在 `state.json` 的關閉，明確啟用時才開。
@@ -145,6 +152,17 @@ Pi Web 本身需要重新啟動一次才能載入新的整合層。安裝器只�
 - 只有動過開關才會一起儲存。服務執行中會立刻寫入並重新載入 daemon 設定，不必重新啟動；daemon 無法即時套用時，設定頁會提示停止再啟動服務。
 - 變更只影響之後新開的對話。關閉時，已在執行的代理（包括重新開啟、仍在記憶體裡的對話）保留原本的工具，已建立的排程也會繼續執行；要立即全部停用，請停止再啟動 Agent Connect 服務，並在 Paseo 裡檢查排程。
 - 0.1.21 以前的設定沒有這個值，升級後視為關閉。
+
+### 語音聽寫（0.1.29 起，預設關閉）
+
+Paseo 0.18.1 預設開啟本機語音聽寫；開著的話，第一次啟動會下載並解壓縮約 630 MB 的語音模型到 `<插件狀態目錄>/daemon/models/local-speech`。Agent Connect 在每個平台（PaaS、HA、Podman、原生）預設把它關掉：寫 daemon 設定時，若 `config.json` 沒有 `features.dictation.enabled`，就寫入 `false`；已經有值（不論 `true` 或 `false`）就保留，`features.dictation` 底下的其他設定也不動。
+
+要開啟：
+- 在 Paseo App 的主機設定打開語音聽寫，或在 `<插件狀態目錄>/daemon/config.json` 把 `features.dictation.enabled` 設成 `true`。插件之後會保留這個值；服務執行中 Paseo 會即時套用，不必重新啟動。
+- 開啟後第一次使用會下載約 630 MB 的模型，請先預留空間，PATH 也要有 `tar` 和 `bzip2`（見上方「相容版本」）。
+- 服務環境設了 `PASEO_DICTATION_ENABLED` 時，Paseo 以環境變數為準，App 和 `config.json` 都改不了它。
+
+要收回空間：關閉後刪除 `daemon/models/local-speech`。0.1.28 以前已經下載過的模型不會自動刪除。
 
 ### 顯示名稱
 
