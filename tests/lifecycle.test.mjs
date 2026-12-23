@@ -374,23 +374,38 @@ test('a start the settings page began while the supervisor\'s attempt failed kee
     if (expectUpdatedAt !== undefined && (state.updatedAt ?? null) !== expectUpdatedAt) return state;
     writes++; return (state = { ...state, ...patch, updatedAt: new Date().toISOString() });
   };
-  let attempts = 0;
+  let attempts = 0, pageStartDone;
+  const pageStart = new Promise(resolve => { pageStartDone = resolve; });
   f.runtime.activate = async () => {
     attempts++;
-    // Meanwhile the page's own start took the runtime lock and recorded its phase; this attempt finds the lock busy.
-    state = { ...state, phase: 'installing', lastError: null, updatedAt: '2026-12-23T03:00:01.000Z' };
-    throw Object.assign(new Error('busy'), { code: 'RUNTIME_BUSY' });
+    if (attempts === 1) {
+      // Meanwhile the page's own start took the runtime lock and recorded its phase; this attempt finds the lock busy.
+      state = { ...state, phase: 'installing', lastError: null, updatedAt: '2026-12-23T03:00:01.000Z' };
+      throw Object.assign(new Error('busy'), { code: 'RUNTIME_BUSY' });
+    }
+    // The retry waits for the runtime lock until the page's start is done, then finds its daemon. Held here, so this test
+    // does not depend on whether the retry (15 seconds, 1 ms in this fixture) comes before or after a SIGTERM.
+    await pageStart;
+    return null;
   };
   const supervising = f.load('src/supervisor.mjs').supervise();
   const deadline = Date.now() + 5000;
-  while (attempts < 1 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
-  f.signals.emit('SIGTERM');
-  await supervising;
+  // A second attempt means the first one's failure has been handled completely.
+  while (attempts < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(attempts, 2);
   assert.equal(state.phase, 'installing');
   assert.equal(state.lastError, null);
   assert.equal(writes, 0);
   // The failure itself is still written down for diagnosis.
   assert.equal(JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'supervisor-error.json'), 'utf8')).code, 'RUNTIME_BUSY');
+  // The page's start finishes and records its outcome; the supervisor's retry then succeeds without writing over it.
+  state = { ...state, phase: 'running', updatedAt: '2026-12-23T03:00:02.000Z' };
+  f.signals.emit('SIGTERM');
+  pageStartDone();
+  await supervising;
+  assert.equal(state.phase, 'running');
+  assert.equal(state.lastError, null);
+  assert.equal(writes, 0);
 });
 
 test('ordinary host restart recovers an enabled unpaused package', async t => {
