@@ -53,6 +53,16 @@ const OLD_VERSION='0.1.27',OLD_REVISION='0.17.5-r4-8664f2c3f8f5',OLD_PASEO='0.17
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const fileSha=file=>fs.existsSync(file)?sha(fs.readFileSync(file)):null;
 const readJson=file=>JSON.parse(fs.readFileSync(file,'utf8'));
+// Agent Connect 0.1.29 and 0.1.32-antigravity.0 write features.dictation.enabled=false into a configuration whose owner
+// set no value (dictationSetting in src/runtime.mjs); an upgrade from an older release changes nothing else.
+const withDictationDefault=config=>typeof config?.features?.dictation?.enabled==='boolean'?config:{...config,features:{...config?.features,dictation:{...config?.features?.dictation,enabled:false}}};
+const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+// The key paths where two configurations differ: names only, never a value.
+function differingPaths(a,b,prefix=''){
+ if(JSON.stringify(canonical(a))===JSON.stringify(canonical(b)))return [];
+ if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return [prefix||'(root)'];
+ return [...new Set([...Object.keys(a),...Object.keys(b)])].sort().flatMap(key=>differingPaths(a[key],b[key],prefix?prefix+'.'+key:key));
+}
 const log=(step,data={})=>console.log(JSON.stringify({step,...data}));
 function check(condition,message){if(!condition)throw new Error('CHECK_FAILED: '+message);}
 function alive(pid){try{process.kill(pid,0);return true;}catch{return false;}}
@@ -122,7 +132,7 @@ async function phaseOld(oldRoot,factsFile) {
  }finally{await client.close().catch(()=>{});}
  check(typeof workspaceId==='string'&&workspaceId.length>0,'workspace created on the old daemon');
  const pairing=await runtime.pair();check(new URL(pairing.url).origin==='https://app.paseo.sh','old pairing origin');
- const facts={oldPid:pid,oldRoot:release,oldRevision:layout.RUNTIME_REVISION,oldPaseo:first.version,workspaceId,tasksEntry,configSha:fileSha(path.join(loc.paseoHome,'config.json')),serverIdSha:fileSha(path.join(loc.paseoHome,'server-id')),keypairSha:fileSha(path.join(loc.paseoHome,'daemon-keypair.json')),
+ const facts={oldPid:pid,oldRoot:release,oldRevision:layout.RUNTIME_REVISION,oldPaseo:first.version,workspaceId,tasksEntry,configSha:fileSha(path.join(loc.paseoHome,'config.json')),config:readJson(path.join(loc.paseoHome,'config.json')),serverIdSha:fileSha(path.join(loc.paseoHome,'server-id')),keypairSha:fileSha(path.join(loc.paseoHome,'daemon-keypair.json')),
   pairingSha:fileSha(path.join(loc.stateDir,'pairing.private.json')),installationId:state.readState().installationId};
  check(facts.serverIdSha&&facts.keypairSha&&facts.pairingSha,'identity files and pairing record exist');
  fs.writeFileSync(factsFile,JSON.stringify(facts),{mode:0o600});
@@ -202,8 +212,9 @@ async function phaseNewSteps(mode,factsFile,marker,moduleLog) {
    if(facts.tasksEntry){
     const tasks=await client.invokePluginRpc('better-paseo','tasks.error-dismissals',{});
     check(JSON.stringify(tasks.entries)===JSON.stringify([facts.tasksEntry]),'Tasks record preserved across version upgrade');
-    check(fileSha(path.join(loc.paseoHome,'config.json'))===facts.configSha,'version-only upgrade preserves configuration bytes');
-    log('new.tasks-and-config',{tasksRpcReadable:true,recordPreserved:true,configUnchanged:true});
+    const config=readJson(path.join(loc.paseoHome,'config.json')),changed=differingPaths(withDictationDefault(facts.config),config);
+    check(changed.length===0,'version-only upgrade keeps every setting and adds only the dictation default: '+JSON.stringify(changed));
+    log('new.tasks-and-config',{tasksRpcReadable:true,recordPreserved:true,configUnchanged:fileSha(path.join(loc.paseoHome,'config.json'))===facts.configSha,changedPaths:differingPaths(facts.config,config),dictationEnabled:config.features?.dictation?.enabled});
    }
    check(fs.existsSync(path.join(facts.oldRoot,'.pi-paseo-runtime.json'))&&layout.previousRuntimeDirectory(loc)===facts.oldRoot,'the old release directory is kept and still verifies');
    check(!releaseNames().includes(facts.ancient)&&releaseNames().includes(path.basename(facts.oldRoot))&&releaseNames().includes(layout.RUNTIME_REVISION),'only the throwaway release was pruned: '+JSON.stringify({releases:releaseNames(),lastPrune:state.readState().lastPrune}));
@@ -256,6 +267,8 @@ async function phaseNewSteps(mode,factsFile,marker,moduleLog) {
  marker('deactivate-final');
  const done=await runtime.deactivate();
  check(done.daemon.running===false&&done.phase==='disabled'&&done.warnings.length===0,'final stop is clean: '+JSON.stringify(done.warnings));
+ // What the rollback has to leave alone: the configuration as this release left it.
+ if(facts)fs.writeFileSync(factsFile,JSON.stringify({...facts,upgradedConfigSha:fileSha(path.join(loc.paseoHome,'config.json'))}),{mode:0o600});
  check((await waitGone([pid])).length===0&&terminalWorkers(loc.home).length===0,'the supervisor and every terminal worker are gone');
  log('new.stopped',{remaining:processesUnder(path.dirname(loc.stateDir)).map(row=>row.title)});
 }
@@ -277,7 +290,8 @@ async function phaseRollback(oldRoot,factsFile) {
   check((await client.fetchWorkspaces({page:{limit:200}})).entries.some(entry=>entry.id===facts.workspaceId),'rollback workspace listed');
   const tasks=await client.invokePluginRpc('better-paseo','tasks.error-dismissals',{});
   check(JSON.stringify(tasks.entries)===JSON.stringify([facts.tasksEntry]),'rollback Tasks record readable');
-  check(fileSha(path.join(loc.paseoHome,'config.json'))===facts.configSha,'rollback config unchanged');
+  // No backup is restored over the home: the rollback finds and keeps the configuration the upgrade left.
+  check(typeof facts.upgradedConfigSha==='string'&&fileSha(path.join(loc.paseoHome,'config.json'))===facts.upgradedConfigSha,'rollback config unchanged');
   log('rollback.preserved',{paseoVersion:started.daemon.version,serverId:true,keypair:true,workspace:true,tasks:true,configUnchanged:true});
  }finally {await client.close().catch(()=>{});await runtime.deactivate();}
  check((await waitGone([started.daemon.pid])).length===0,'rollback daemon stopped');
