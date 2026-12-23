@@ -45,6 +45,45 @@ function replaceNestedDependency(source, target, name, unsafe, safe, sdk, patche
   fs.rmSync(backup,{recursive:true});
  } finally {fs.rmSync(stage,{recursive:true,force:true});}
 }
+function repairSemver(require,sdk) {
+ const source=path.dirname(require.resolve('semver/package.json'));
+ const supplied=readJson(path.join(source,'package.json'));
+ if(supplied.name!=='semver'||supplied.version!=='7.8.6')throw new Error('SDK_PATCH_SOURCE_INVALID');
+ const modules=path.join(sdk,'node_modules'),target=path.join(modules,'semver');
+ // Look up the current layout on disk. Node may cache a parent's resolution
+ // across two invocations in the same process.
+ const dist=path.join(sdk,'dist'),privateModules=path.join(dist,'node_modules');
+ const scoped=path.join(privateModules,'semver');
+ const resolved=packageDir(dist,'semver');
+ if(!resolved)throw new Error('SDK_DEPENDENCY_UNSUPPORTED');
+ const current=readJson(path.join(resolved,'package.json'));
+ if(current.name!=='semver')throw new Error('SDK_PATCH_PATH_INVALID');
+ if(require('semver').satisfies(current.version,'^7.8.6'))return;
+ if(current.version!=='7.8.5')throw new Error('SDK_DEPENDENCY_UNSUPPORTED');
+ for(const dir of [path.dirname(sdk),sdk,modules,target,dist,privateModules,scoped,resolved]) {
+  const entry=fs.lstatSync(dir,{throwIfNoEntry:false});
+  if(entry&&!entry.isDirectory())throw new Error('SDK_PATCH_PATH_INVALID');
+ }
+ if(resolved===target) {
+  replaceNestedDependency(source,target,'semver','7.8.5','7.8.6',sdk);
+  return;
+ }
+ // When Pi inherits 7.8.5, npm prunes an added sdk/node_modules entry on
+ // the next install without rerunning postinstall. Both of Pi's imports
+ // (core/package-manager and utils/version-check) live under dist. Scope
+ // the fallback there and leave the consumer's dependency tree untouched.
+ if(!fs.lstatSync(path.join(dist,'core/package-manager.js'),{throwIfNoEntry:false})?.isFile()||
+    fs.lstatSync(target,{throwIfNoEntry:false})||fs.lstatSync(scoped,{throwIfNoEntry:false}))
+  throw new Error('SDK_PATCH_PATH_INVALID');
+ fs.mkdirSync(privateModules,{recursive:true});
+ const stage=fs.mkdtempSync(path.join(privateModules,'.semver-'));
+ try {
+  const copy=path.join(stage,'semver');
+  fs.cpSync(source,copy,{recursive:true});
+  if(!dependenciesResolve(source,copy,supplied.dependencies))throw new Error('SDK_PATCH_DEPENDENCY_UNRESOLVED');
+  fs.renameSync(copy,scoped);
+ } finally {fs.rmSync(stage,{recursive:true,force:true});}
+}
 export function repairSdkDependency(root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')) {
  const require=createRequire(path.join(path.resolve(root),'package.json'));
  let sdk;
@@ -58,10 +97,18 @@ export function repairSdkDependency(root=path.resolve(path.dirname(fileURLToPath
   path.dirname(minimatchRequire.resolve('brace-expansion/package.json')),'brace-expansion','5.0.9','5.0.12',sdk);
  replaceNestedDependency(path.dirname(require.resolve('undici/package.json')),
   path.dirname(sdkRequire.resolve('undici/package.json')),'undici','8.10.2','8.12.3',sdk);
- // minimatch 11.0.1 fixes GHSA-g3hv-75wg-m249; Pi 1.5 and later ship a fixed release.
- // Only a root that pins the fix can supply it, and the Pi Web host adapter does not yet.
- if(readJson(path.join(path.resolve(root),'package.json')).dependencies?.minimatch)
+ // Pi's shrinkwrap can override the consumer lock at install time. Repair only
+ // when this root supplies the pinned replacements; other hosts need their own pins.
+ const pins=readJson(path.join(path.resolve(root),'package.json')).dependencies;
+ if(pins?.minimatch)
   replaceNestedDependency(path.dirname(require.resolve('minimatch/package.json')),
-   path.dirname(sdkRequire.resolve('minimatch/package.json')),'minimatch','10.2.6','11.0.1',sdk,version=>atLeast(version,'11.0.1'));
+   path.dirname(sdkRequire.resolve('minimatch/package.json')),'minimatch','10.2.6','11.0.10',sdk,version=>atLeast(version,'11.0.8'));
+ for(const [name,unsafe,safe] of [['cross-spawn','7.0.6','7.1.2'],['ws','8.21.0','8.23.1']]) {
+  if(pins?.[name])
+   replaceNestedDependency(path.dirname(require.resolve(`${name}/package.json`)),
+    path.dirname(sdkRequire.resolve(`${name}/package.json`)),name,unsafe,safe,sdk);
+ }
+ // Older Pi Web builds pin semver 7.8.5 and cannot supply this repair.
+ if(pins?.semver==='7.8.6')repairSemver(require,sdk);
  return {patched:true};
 }

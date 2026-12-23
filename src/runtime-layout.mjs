@@ -8,7 +8,7 @@ import {applyPidLockPatch,pidLockPatchReady,PID_LOCK_PATCH_ID,PID_LOCK_COPIES,PI
 import {applyBrandIdentityPatch,brandIdentityPatchReady,BRAND_IDENTITY_PATCH_ID,BRAND_0112} from './brand-identity-patch.mjs';
 import {applySmartTasksPatch,smartTasksPatchReady,SMART_TASKS_PATCH_ID} from './smart-tasks-patch.mjs';
 export const PASEO_VERSION='0.18.1';
-// Managed releases before this one ran Paseo 0.17.5, 0.17.4 or 0.11.2; the pre-release runtimeDir layout used 0.11.2.
+// Managed releases before this one include the original 0.18.1 lock and older versions.
 export const LEGACY_PASEO_VERSION='0.11.2';
 const template=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../runtime');
 const lock=fs.readFileSync(path.join(template,'package-lock.json'));
@@ -37,7 +37,12 @@ const LOCK_0175_R1='8664f2c3f8f58c15b8ec264fec9b69c3bc443192efd60365212e532c811f
 const BRAND_0175_R1=Object.freeze({original:'a11dd0366089d25c57c71929c3d56d47dfef3d40cc272c010c4e08bc74d9ac19',patched:'4abdd2bc4f72d5865521b0d5adfca0743b6bd3a7cb8729df42f9b0baa635c523',patchId:'54f658b3f7885b521b6d664efbbd22b5f384c1878d36e45bb988de9ce9ac916b',helperSha256:'036471982ccbbb5a7c3418631518025b245ac50e1c0b1a29c3824d16ba069733'});
 // Agent Connect 0.1.27 (0.17.5-r4-8664f2c3f8f5): the same lock, PID and brand patches as r1-r3 with this Tasks payload.
 const TASKS_0175_R4=Object.freeze({registrySha256:'f20ea6c51acf595a72148998547ab6edc8623275f3a36f86eb2dc51415f2098e',provenanceSha256:'7e73379929b0c168f8328704bb800438b1c3c14266bbd2961b0d907aebe387e2',patchId:'c91f23fcdf2693e2de7897a1c4cccaab222c6c080605ad079e404daab5a95495'});
+// Frozen Agent Connect 0.1.28: only recognize its exact receipt and patch bytes.
+const LOCK_0181_R1='5c179b2ea977401acd8f163bee501d743b6e5491b27d1721bf9e3c8ba908b779';
+const BRAND_0181_R1=Object.freeze({original:'df1036143bbc96b15b2a84915bb7d0581a988bf5596d999cc076a39af25b8749',patched:'36aa84f51bd4cdce66d7b256efbf63c38df9cf292d7d3c9af8ec1c3e977db5bd',patchId:'c14144596cfe9040ad8ac9f30c186215f763896611adbb06772f3d036906d3a0',helperSha256:'036471982ccbbb5a7c3418631518025b245ac50e1c0b1a29c3824d16ba069733'});
+const TASKS_0181_R1=Object.freeze({registrySha256:'f20ea6c51acf595a72148998547ab6edc8623275f3a36f86eb2dc51415f2098e',provenanceSha256:'d99accbcccfe8edcc7809e71c89a5565fe0411944bff659181fd07b8bd860442',patchId:'5a40143b1d2a62f101d6e1497c71c85e9ec629aee6da33a78c878c776e1211a2'});
 const priorReleases=[
+ {version:'0.18.1',generation:'r1',sha:LOCK_0181_R1,pid:PID_0174_R1,brand:BRAND_0181_R1,tasks:TASKS_0181_R1,recordedRevision:true,verifyLock:true},
  {version:'0.17.5',generation:'r4',sha:LOCK_0175_R1,pid:PID_0174_R1,brand:BRAND_0175_R1,tasks:TASKS_0175_R4,recordedRevision:true},
  {version:'0.17.5',generation:'r3',sha:LOCK_0175_R1,pid:PID_0174_R1,brand:BRAND_0175_R1,tasks:TASKS_0175_R3,recordedRevision:true},
  {version:'0.17.5',generation:'r2',sha:LOCK_0175_R1,pid:PID_0174_R1,brand:BRAND_0175_R1,tasks:TASKS_0175_R2,recordedRevision:true},
@@ -48,16 +53,21 @@ const priorReleases=[
  {version:LEGACY_PASEO_VERSION,generation:'r3',sha:LOCK_0112_HONO,pid:PID_LOCK_0112},
  {version:LEGACY_PASEO_VERSION,generation:'r3',sha:LOCK_0112,pid:PID_LOCK_0112},
  {version:LEGACY_PASEO_VERSION,generation:'r2',sha:LOCK_0112},
-].map(release=>Object.freeze({...release,revision:release.version+'-'+release.generation+'-'+release.sha.slice(0,12)}));
+].map(release=>Object.freeze({...release,revision:release.version+'-'+release.generation+'-'+release.sha.slice(0,12)}))
+ .filter(release=>release.revision!==RUNTIME_REVISION);
 /** Revisions of the earlier releases, newest first. */
 export const PRIOR_RUNTIME_REVISIONS=Object.freeze(priorReleases.map(release=>release.revision));
-function verifiedPrior(loc,{revision,sha,version,pid,brand,tasks}) {
+function verifiedPrior(loc,{revision,sha,version,pid,brand,tasks,verifyLock}) {
  // Never follow state-provided paths or scan arbitrary versions.
  const root=path.join(loc.runtimeDir,'releases',revision);
  try {
   const receiptFile=path.join(root,'.pi-paseo-runtime.json');assertSafePath(receiptFile);
   const receipt=JSON.parse(fs.readFileSync(receiptFile));
   if(receipt.revision!==revision||receipt.lockSha256!==sha)return null;
+  if(verifyLock){
+   const file=path.join(root,'package-lock.json');assertSafePath(file);
+   if(createHash('sha256').update(fs.readFileSync(file)).digest('hex')!==sha)return null;
+  }
   for(const pkg of ['cli','server']){
    const file=path.join(root,'node_modules/@getpaseo',pkg,'package.json');assertSafePath(file);
    if(JSON.parse(fs.readFileSync(file)).version!==version)return null;
