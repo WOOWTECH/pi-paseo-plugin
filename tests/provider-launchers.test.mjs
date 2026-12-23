@@ -308,8 +308,9 @@ test('runtime applies new private commands with the official reload API and repo
         return runtimeLayout.PASEO_VERSION;
       },
     };
+    if (spec === './provider-packages.mjs') return { PROVIDER_PACKAGES };
     if (spec === './provider-launchers.mjs') return {
-      configureProviders, PROVIDER_PACKAGES,
+      configureProviders,
       resolveProviderLaunchers: (loc, options) => { flags.push(options.installMissing); return resolveProviderLaunchers(loc, { ...options, discover: f.discover, run: f.run }); },
     };
     if (spec === './provider-reply.mjs') return { providerReplyError: () => assert.fail('no provider conversations') };
