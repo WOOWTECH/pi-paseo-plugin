@@ -12,7 +12,9 @@ import { gunzipSync } from 'node:zlib';
 const root = fs.realpathSync(path.resolve(process.argv[3] ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')));
 const route = path.join(root, 'app/api/agent-connect-http-json-probe/route.ts');
 const marker = 'agent-connect-rc6-http-json-probe';
-const routeSource = `import { jsonResponse } from "@/lib/json-response";\n\nexport const dynamic = "force-dynamic";\n\nexport function GET(request: Request) {\n  return jsonResponse(request, { marker: "${marker}", payload: "json-data-".repeat(512) });\n}\n`;
+// Pi Web 0.25 has no lib/json-response: upstream c7be0e0a (#1738) dropped it and lets Next compress route JSON.
+// The probe is a plain NextResponse.json() route, as the host's own routes are.
+const routeSource = `import { NextResponse } from "next/server";\n\nexport const dynamic = "force-dynamic";\n\nexport function GET() {\n  return NextResponse.json({ marker: "${marker}", payload: "json-data-".repeat(512) });\n}\n`;
 const mode = process.argv[2];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const expectedPayload = { marker, payload: 'json-data-'.repeat(512) };

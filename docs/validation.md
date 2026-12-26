@@ -1,5 +1,9 @@
 > 本檔彙整歷次驗收紀錄；文中的「測試主機 A～E」是匿名代號，各指一台測試用主機，不對應任何公開服務或可連線的主機。
 
+# Pi Web 0.25.0 主機整合層（0.1.33-antigravity.0）
+
+`host/adapter.patch` 以 Pi Web 0.25.0（`167d493f94a52682f70fe63bbc918cd8792886b7`）重做。Pi SDK 1.11.0 沒有 `npm-shrinkwrap.json`，宣告精確的 `semver` 7.8.5；主機鎖檔的根層 7.8.6 加上 overrides，讓 SDK 直接載入根層副本，`scripts/host-semver.test.mjs` 改為核對 SDK 1.11.0 實際載入的位置與版本（若日後鎖檔又出現私有副本，仍須是同一份 7.8.6）。`bin/repair-sdk-dependency.mjs` 保留：主機若沿用 7.8.5 的舊鎖，仍由它補上私有副本。`scripts/production-json-http-regression.mjs` 的探測 route 改用 `NextResponse.json()`，`lib/json-response` 已由上游 c7be0e0a 移除；驗證項目不變（Next 正式伺服器只壓一層 gzip、identity 不壓縮）。本機驗證紀錄見 PR 說明。
+
 # Pi SDK 私有 semver 修補（0.1.31-antigravity.0）
 
 Pi SDK 1.0.0 的 `npm-shrinkwrap.json` 固定 `semver` 7.8.5。即使專案鎖檔記錄 7.8.6，而且插件直接依賴 7.8.6，SDK 的套件管理器仍會優先載入自己的 7.8.5。現在由插件的 postinstall 用固定的 7.8.6 替換這份私有副本，保留已修正的穩定 7.x 版本。略過安裝腳本會略過修補。

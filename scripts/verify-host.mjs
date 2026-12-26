@@ -38,7 +38,7 @@ try {
   probePrepared=true;
  }
  const tests=fs.readdirSync(path.join(host,'lib')).filter(x=>/^paseo.*\.test\.mjs$/.test(x)).map(x=>'lib/'+x);
- for(const file of ['app/api/plugins/route.test.mjs','app/api/plugin-paseo/route.test.mjs','components/PaseoPluginPanel.behavior.test.mjs','lib/json-response.test.mjs','lib/json-request.test.mjs','lib/request-security.test.mjs','proxy.test.mjs'])if(fs.existsSync(path.join(host,file)))tests.push(file);
+ for(const file of ['app/api/plugins/route.test.mjs','app/api/plugin-paseo/route.test.mjs','components/PaseoPluginPanel.behavior.test.mjs','lib/json-request.test.mjs','lib/request-security.test.mjs','proxy.test.mjs'])if(fs.existsSync(path.join(host,file)))tests.push(file);
  const output=await runCommand(process.execPath,['--experimental-strip-types','--test',...tests],{cwd:host,env});
  const count=Number(output.match(/^# pass (\d+)$/m)?.[1]);
  if(!count||!/^# fail 0$/m.test(output))throw new Error('Host tests failed');

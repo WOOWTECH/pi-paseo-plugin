@@ -1,9 +1,9 @@
 diff --git a/app/api/plugin-paseo/route.test.mjs b/app/api/plugin-paseo/route.test.mjs
 new file mode 100644
-index 0000000..7f85cc9
+index 0000000..ebf3dbf
 --- /dev/null
 +++ b/app/api/plugin-paseo/route.test.mjs
-@@ -0,0 +1,450 @@
+@@ -0,0 +1,467 @@
 +import assert from "node:assert/strict";
 +import fs from "node:fs";
 +import os from "node:os";
@@ -321,7 +321,24 @@ index 0000000..7f85cc9
 +  };
 +  const res = await f.dispatch(f.request({ action: "activate" }));
 +  assert.equal(res.status, 200);
-+  assert.deepEqual(await res.json(), { phase: "starting", scheduled: true });
++  // The receipt adds only when the start began (next test); nothing else of the plugin's answer crosses.
++  const { startedAt, ...receipt } = await res.json();
++  assert.deepEqual(receipt, { phase: "starting", scheduled: true });
++  assert.match(startedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
++});
++
++test("Paseo activation receipt records the host time before the plugin is asked; a stop receipt does not", async (t) => {
++  const f = fixture(t);
++  let askedAt = 0;
++  f.api.lifecycle = async (input) => {
++    await new Promise((resolve) => setTimeout(resolve, 20));
++    askedAt = Date.now();
++    return input.action === "disable" ? { phase: "disabled" } : { phase: "starting", scheduled: true };
++  };
++  const before = Date.now();
++  const started = await (await f.dispatch(f.request({ action: "activate" }))).json();
++  assert.ok(Date.parse(started.startedAt) >= before - 1 && Date.parse(started.startedAt) < askedAt, started.startedAt);
++  assert.deepEqual(await (await f.dispatch(f.request({ action: "disable" }))).json(), { phase: "disabled" });
 +});
 +
 +test("Plugin settings reject malformed requests before SDK discovery or lifecycle", async (t) => {
@@ -456,10 +473,10 @@ index 0000000..7f85cc9
 +});
 diff --git a/app/api/plugin-paseo/route.ts b/app/api/plugin-paseo/route.ts
 new file mode 100644
-index 0000000..8f01647
+index 0000000..4099a65
 --- /dev/null
 +++ b/app/api/plugin-paseo/route.ts
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,112 @@
 +import { NextResponse } from "next/server";
 +import { readJsonObject, RequestBodyError } from "@/lib/json-request";
 +import { homedir } from "node:os";
@@ -558,8 +575,10 @@ index 0000000..8f01647
 +        return response({ ...await publicStatus(), ...(applied ? { agentCollaborationApplied: applied } : {}) });
 +      }
 +      if (body.action === "activate" && target.disabled) return response({ error: "請先在插件設定啟用 Agent Connect。" }, 409);
++      // The host's clock, like the plugin's errorAt: an error recorded before this moment belongs to an earlier start.
++      const startedAt = new Date().toISOString();
 +      const result = await api.lifecycle({ action: body.action === "disable" ? "disable" : "enable", cwd, source: target.source, scope: target.scope, packages: body.action === "disable" ? [] : packages });
-+      return response(paseoLifecycleResult(result));
++      return response({ ...paseoLifecycleResult(result), ...(body.action === "activate" ? { startedAt } : {}) });
 +    };
 +    // Runtime reads are independently bounded. A model/provider lookup can
 +    // take minutes and must not hold the package/lifecycle mutation chain.
@@ -571,18 +590,20 @@ index 0000000..8f01647
 +  }
 +}
 diff --git a/app/api/plugins/check/route.ts b/app/api/plugins/check/route.ts
-index 5d6fc71..a03b71b 100644
+index 9902b0e..190fa1f 100644
 --- a/app/api/plugins/check/route.ts
 +++ b/app/api/plugins/check/route.ts
-@@ -1,42 +1,36 @@
+@@ -1,40 +1,36 @@
  import { NextResponse } from "next/server";
 +import { statSync } from "node:fs";
 +import { isAbsolute } from "node:path";
  import type { PluginScope } from "@/lib/api-types";
- import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
+-import { cwdAccessRefusal } from "@/lib/file-access";
++import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 +import { readJsonObject, RequestBodyError } from "@/lib/json-request";
 +import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
  import { checkPluginUpdates } from "@/lib/plugin-updates";
+-import { errorMessage } from "@/lib/errors";
  
  export const dynamic = "force-dynamic";
 +function response(value: unknown, status = 200) {
@@ -599,17 +620,8 @@ index 5d6fc71..a03b71b 100644
 -      scope?: unknown;
 -    };
 -    const cwd = typeof body.cwd === "string" ? body.cwd : "";
--    if (!cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
-+    const body = await readJsonObject(req, 64 * 1024);
-+    const cwd = body.cwd;
-+    if (typeof cwd !== "string" || !cwd || cwd.length > 4096 || !isAbsolute(cwd) || /[\u0000-\u001f\u007f]/.test(cwd)) return response({ error: "Valid absolute cwd required" }, 400);
-+    if (body.source !== undefined && (typeof body.source !== "string" || !body.source.trim() || body.source.length > 4096 || /[\u0000-\u001f\u007f]/.test(body.source))) return response({ error: "Invalid package source" }, 400);
-+    if (body.scope !== undefined && body.scope !== "global" && body.scope !== "project") return response({ error: "Invalid scope" }, 400);
-+    if ((body.source === undefined) !== (body.scope === undefined)) return response({ error: "source and scope must be provided together" }, 400);
-     const allowedRoots = await getAllowedFileRoots();
--    if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
--      return NextResponse.json({ error: "Access denied" }, { status: 403 });
--    }
+-    const refused = await cwdAccessRefusal(cwd);
+-    if (refused) return refused;
 -
 -    const source = typeof body.source === "string" ? body.source : undefined;
 -    const scope = body.scope === "global" || body.scope === "project"
@@ -625,7 +637,14 @@ index 5d6fc71..a03b71b 100644
 -    }
 -
 -    return NextResponse.json({ updates });
-+    if (!isExistingFilePathAllowed(cwd, allowedRoots)) return response({ error: "Access denied" }, 403);
++    const body = await readJsonObject(req, 64 * 1024);
++    const cwd = body.cwd;
++    if (typeof cwd !== "string" || !cwd || cwd.length > 4096 || !isAbsolute(cwd) || /[\u0000-\u001f\u007f]/.test(cwd)) return response({ error: "Valid absolute cwd required" }, 400);
++    if (body.source !== undefined && (typeof body.source !== "string" || !body.source.trim() || body.source.length > 4096 || /[\u0000-\u001f\u007f]/.test(body.source))) return response({ error: "Invalid package source" }, 400);
++    if (body.scope !== undefined && body.scope !== "global" && body.scope !== "project") return response({ error: "Invalid scope" }, 400);
++    if ((body.source === undefined) !== (body.scope === undefined)) return response({ error: "source and scope must be provided together" }, 400);
++    // Not cwdAccessRefusal(): its refusal carries no Cache-Control, and every answer here is no-store.
++    if (!isExistingFilePathAllowed(cwd, await getAllowedFileRoots())) return response({ error: "Access denied" }, 403);
 +    if (!statSync(cwd).isDirectory()) return response({ error: "Working directory required" }, 400);
 +    const target = typeof body.source === "string" ? { source: body.source.trim(), scope: body.scope as PluginScope } : undefined;
 +    const updates = await checkPluginUpdates(cwd, target);
@@ -633,7 +652,7 @@ index 5d6fc71..a03b71b 100644
 +    return response({ updates });
    } catch (error) {
 -    return NextResponse.json(
--      { error: error instanceof Error ? error.message : String(error) },
+-      { error: errorMessage(error) },
 -      { status: 500 },
 -    );
 +    if (error instanceof RequestBodyError) return response({ error: error.message }, error.status);
@@ -641,10 +660,10 @@ index 5d6fc71..a03b71b 100644
    }
  }
 diff --git a/app/api/plugins/route.test.mjs b/app/api/plugins/route.test.mjs
-index e31bc08..b4229f0 100644
+index f493786..933bcbc 100644
 --- a/app/api/plugins/route.test.mjs
 +++ b/app/api/plugins/route.test.mjs
-@@ -26,7 +26,7 @@ after(async () => {
+@@ -37,7 +37,7 @@ after(async () => {
  });
  
  test("lists auto-discovered top-level extensions", async () => {
@@ -653,7 +672,7 @@ index e31bc08..b4229f0 100644
    const body = await response.json();
  
    assert.equal(response.status, 200);
-@@ -53,7 +53,7 @@ test("reports the package description from package.json", async () => {
+@@ -64,7 +64,7 @@ test("reports the package description from package.json", async () => {
    await writeFile(join(packageDir, "extensions", "index.ts"), "export default () => {};\n");
    await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages: [packageDir] }));
  
@@ -663,7 +682,7 @@ index e31bc08..b4229f0 100644
  
    assert.equal(response.status, 200);
 diff --git a/app/api/plugins/route.ts b/app/api/plugins/route.ts
-index 1c0670c..851a3b9 100644
+index 705e363..6ddeac7 100644
 --- a/app/api/plugins/route.ts
 +++ b/app/api/plugins/route.ts
 @@ -1,6 +1,7 @@
@@ -673,22 +692,29 @@ index 1c0670c..851a3b9 100644
 -import { basename, dirname, extname, join, relative, sep } from "node:path";
 +import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
  import {
+   CONFIG_DIR_NAME,
    DefaultPackageManager,
-   getAgentDir,
-@@ -13,6 +14,8 @@ import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-acces
+@@ -10,11 +11,13 @@ import {
+   type ResolvedPaths,
+   type ResolvedResource,
+ } from "@earendil-works/pi-coding-agent";
+-import { cwdAccessRefusal, getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
++import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
  import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
  import { getProjectTrustStatus } from "@/lib/project-trust";
- import { isPluginSourceCheckable } from "@/lib/plugin-updates";
+ import { isPluginSourceCheckable, toPluginScope } from "@/lib/plugin-updates";
+ import { invalidateModelRuntimeWithExtensions } from "@/lib/model-runtime";
 +import { notifyPluginPackageChange, preparePluginPackageRemoval } from "@/lib/plugin-lifecycle";
 +import { serializePluginPackageOperation } from "@/lib/plugin-package-lock";
  import type {
    PluginDiagnostic,
    PluginPackageInfo,
-@@ -27,6 +30,16 @@ import type {
- } from "@/lib/api-types";
+@@ -30,6 +33,21 @@ import type {
+ import { errorMessage } from "@/lib/errors";
  
  export const dynamic = "force-dynamic";
 +const MAX_BODY_BYTES = 64 * 1024;
++const PLUGIN_ACTIONS = ["install", "remove", "update", "disable", "enable", "disable-extension", "enable-extension"];
 +function response(value: unknown, init: ResponseInit = {}) {
 +  return NextResponse.json(value, { ...init, headers: { "Cache-Control": "private, no-store" } });
 +}
@@ -698,10 +724,14 @@ index 1c0670c..851a3b9 100644
 +function validSource(value: unknown): value is string {
 +  return typeof value === "string" && value.trim().length > 0 && value.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(value);
 +}
++/** A request's scope: absent means global; anything but the two names is refused. */
++function readScope(scope: unknown): PluginScope | null {
++  return scope === undefined || scope === "global" ? "global" : scope === "project" ? "project" : null;
++}
  
- type PluginAction = "install" | "remove" | "update" | "disable" | "enable";
+ type PluginAction = "install" | "remove" | "update" | "disable" | "enable" | "disable-extension" | "enable-extension";
  
-@@ -172,8 +185,8 @@ async function setPackageListDisabled(
+@@ -252,8 +270,8 @@ async function setPackageListDisabled(
    }
    await settingsManager.flush();
    const settingsErrors = new Map<string, string>();
@@ -712,7 +742,7 @@ index 1c0670c..851a3b9 100644
    }
    return packages.map((pkg) => {
      // A settings file that failed to load also reads as "not configured", so
-@@ -184,12 +197,13 @@ async function setPackageListDisabled(
+@@ -264,12 +282,13 @@ async function setPackageListDisabled(
  }
  
  function readPackageList(value: unknown): { source: string; scope: PluginScope }[] | null {
@@ -722,39 +752,32 @@ index 1c0670c..851a3b9 100644
    for (const item of value) {
 -    const source = typeof item?.source === "string" ? item.source.trim() : "";
 -    if (!source) return null;
+-    const scope = toPluginScope(item.scope);
 +    if (!item || typeof item !== "object" || Array.isArray(item) || !validSource(item.source)) return null;
 +    const source = item.source.trim();
-     const scope = readScope(item.scope);
++    const scope = readScope(item.scope);
 +    if (!scope) return null;
      packages.set(keyFor(source, scope), { source, scope });
    }
    return [...packages.values()];
-@@ -398,23 +412,25 @@ async function readPlugins(cwd: string): Promise<PluginsResponse> {
-   };
- }
- 
--function readScope(scope: unknown): PluginScope {
--  return scope === "project" ? "project" : "global";
-+function readScope(scope: unknown): PluginScope | null {
-+  return scope === undefined || scope === "global" ? "global" : scope === "project" ? "project" : null;
+@@ -479,15 +498,18 @@ async function readPlugins(cwd: string): Promise<PluginsResponse> {
  }
  
  export async function GET(req: Request) {
 +  if (!isApiRequestAllowed(req)) return response({ error: "Untrusted API request" }, { status: 403 });
    const { searchParams } = new URL(req.url);
-   const cwd = searchParams.get("cwd");
--  if (!cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
+-  const cwd = searchParams.get("cwd") ?? "";
++  const cwd = searchParams.get("cwd");
 +  if (!validCwd(cwd)) return response({ error: "Valid absolute cwd required" }, { status: 400 });
  
    try {
-     const allowedRoots = await getAllowedFileRoots();
-     if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
--      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-+      return response({ error: "Access denied" }, { status: 403 });
-     }
+-    const refused = await cwdAccessRefusal(cwd);
+-    if (refused) return refused;
 -    return NextResponse.json(await readPlugins(cwd));
 -  } catch (error) {
 -    return NextResponse.json({ error: String(error) }, { status: 500 });
++    // Not cwdAccessRefusal(): its refusal carries no Cache-Control, and every answer here is no-store.
++    if (!isExistingFilePathAllowed(cwd, await getAllowedFileRoots())) return response({ error: "Access denied" }, { status: 403 });
 +    if (!statSync(cwd).isDirectory()) return response({ error: "Working directory required" }, { status: 400 });
 +    return response(await readPlugins(cwd));
 +  } catch {
@@ -762,8 +785,8 @@ index 1c0670c..851a3b9 100644
    }
  }
  
-@@ -423,93 +439,118 @@ export async function GET(req: Request) {
- // source/scope and add per-package `results` to the response.
+@@ -498,114 +520,142 @@ export async function GET(req: Request) {
+ // extension's path as the listing reports it.
  export async function POST(req: Request) {
    if (!isApiRequestAllowed(req)) {
 -    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
@@ -780,26 +803,31 @@ index 1c0670c..851a3b9 100644
 -      source?: string;
 -      scope?: PluginScope;
 -      packages?: unknown;
+-      path?: unknown;
 -      cwd?: string;
 -    };
 -    if (!body.cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
 -    if (!body.action) return NextResponse.json({ error: "action required" }, { status: 400 });
 +    const input = await readJsonObject(req, MAX_BODY_BYTES);
 +    if (!validCwd(input.cwd)) return response({ error: "Valid absolute cwd required" }, { status: 400 });
-+    if (typeof input.action !== "string" || !["install", "remove", "update", "disable", "enable"].includes(input.action)) return response({ error: "Unsupported action" }, { status: 400 });
++    if (typeof input.action !== "string" || !PLUGIN_ACTIONS.includes(input.action)) return response({ error: "Unsupported action" }, { status: 400 });
 +    const scope = readScope(input.scope);
 +    if (!scope) return response({ error: "Invalid scope" }, { status: 400 });
 +    if (input.source !== undefined && !validSource(input.source)) return response({ error: "Invalid package source" }, { status: 400 });
++    const extensionAction = input.action === "disable-extension" || input.action === "enable-extension";
++    if (extensionAction && (typeof input.path !== "string" || !input.path || input.path.length > 4096 || /[\u0000-\u001f\u007f]/.test(input.path))) {
++      return response({ error: "path required" }, { status: 400 });
++    }
 +    let packageList: { source: string; scope: PluginScope }[] | undefined;
 +    if (input.packages !== undefined) {
 +      if (input.action !== "enable" && input.action !== "disable") return response({ error: "packages is only supported by enable and disable" }, { status: 400 });
 +      const parsed = readPackageList(input.packages);
 +      if (!parsed) return response({ error: "packages must be a list of { source, scope }" }, { status: 400 });
 +      packageList = parsed;
-+    } else if (input.action !== "update" && input.source === undefined) {
++    } else if (input.action !== "update" && !extensionAction && input.source === undefined) {
 +      return response({ error: "source required" }, { status: 400 });
 +    }
-+    const body = { cwd: input.cwd, action: input.action as PluginAction, source: typeof input.source === "string" ? input.source.trim() : undefined };
++    const body = { cwd: input.cwd, action: input.action as PluginAction, source: typeof input.source === "string" ? input.source.trim() : undefined, path: typeof input.path === "string" ? input.path : undefined };
      const allowedRoots = await getAllowedFileRoots();
      if (!isExistingFilePathAllowed(body.cwd, allowedRoots)) {
 -      return NextResponse.json({ error: "Access denied" }, { status: 403 });
@@ -836,7 +864,7 @@ index 1c0670c..851a3b9 100644
 +          projectTrust.trusted,
 +        );
 +        const next = await readPlugins(cwd);
-+        const lifecycle = await notifyPluginPackageChange(body.action, cwd, before.packages, next.packages, results.filter((item) => !item.error));
++        const lifecycle = await notifyPluginPackageChange(body.action as "enable" | "disable", cwd, before.packages, next.packages, results.filter((item) => !item.error));
 +        return response({ ...next, results, ...lifecycle } satisfies PluginsBulkResponse);
        }
 -      const results = await setPackageListDisabled(
@@ -848,7 +876,7 @@ index 1c0670c..851a3b9 100644
 -      return NextResponse.json({ ...(await readPlugins(body.cwd)), results } satisfies PluginsBulkResponse);
 -    }
  
--    const scope = readScope(body.scope);
+-    const scope = toPluginScope(body.scope);
 -    if (scope === "project" && !projectTrust.trusted) {
 -      return NextResponse.json(
 -        { error: "Project resources must be trusted before modifying project plugins" },
@@ -868,7 +896,9 @@ index 1c0670c..851a3b9 100644
 -      await packageManager.installAndPersist(source, { local });
 -    } else if (body.action === "remove") {
 -      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
--      await packageManager.removeAndPersist(source, { local });
+-      if (!await removePackage(packageManager, settingsManager, source, scope)) {
+-        return NextResponse.json({ error: `No matching package found for ${source}` }, { status: 404 });
+-      }
 -    } else if (body.action === "update") {
 -      if (!source && !projectTrust.trusted && packageManager.listConfiguredPackages().some((pkg) => pkg.scope === "project")) {
 -        return NextResponse.json(
@@ -879,24 +909,27 @@ index 1c0670c..851a3b9 100644
            { status: 403 },
          );
        }
--      await packageManager.update(source);
--    } else if (body.action === "disable") {
--      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
--      setPackagesDisabled(settingsManager, [source], scope, true);
--      await settingsManager.flush();
--    } else if (body.action === "enable") {
--      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
--      setPackagesDisabled(settingsManager, [source], scope, false);
--      await settingsManager.flush();
--    } else {
--      return NextResponse.json({ error: `Unsupported action: ${body.action}` }, { status: 400 });
--    }
+-      // pi updates only npm and git sources. Its update() also reads a local
+-      // source as CLI input relative to the cwd (see removePackage), so a local
+-      // entry stored relative to its settings folder would not be found.
+-      if (!source || !isLocalPackageSource(source)) await packageManager.update(source);
+-    } else if (body.action === "disable-extension" || body.action === "enable-extension") {
+-      if (typeof body.path !== "string" || !body.path) {
+-        return NextResponse.json({ error: "path required" }, { status: 400 });
+-      }
+-      const found = await setStandaloneExtensionEnabled(packageManager, settingsManager, {
+-        cwd: body.cwd,
 +      const packageManager = new DefaultPackageManager({
-+        cwd: cwd,
-+        agentDir,
++        cwd,
+         agentDir,
+-        path: body.path,
+-        scope,
+-        enabled: body.action === "enable-extension",
 +        settingsManager,
-+      });
-+      const source = body.source?.trim();
+       });
+-      if (!found) {
+-        return NextResponse.json({ error: `No matching extension found for ${body.path}` }, { status: 404 });
++      const source = body.source;
 +      const local = scope === "project";
 +
 +      if (body.action === "install") {
@@ -905,13 +938,16 @@ index 1c0670c..851a3b9 100644
 +      } else if (body.action === "remove") {
 +        if (!source) return response({ error: "source required" }, { status: 400 });
 +        const removal = await preparePluginPackageRemoval(cwd, before.packages, source, scope);
++        let removed = false;
 +        try {
-+          await packageManager.removeAndPersist(source, { local });
-+          await settingsManager.flush();
-+          if (settingsManager.drainErrors().length) throw new Error("Plugin removal settings could not be saved");
++          removed = await removePackage(packageManager, settingsManager, source, scope);
 +        } catch (error) {
 +          try { await removal?.recover(); } catch { /* The safe setup notice covers recovery. */ }
 +          throw error;
++        }
++        if (!removed) {
++          try { await removal?.recover(); } catch { /* The safe setup notice covers recovery. */ }
++          return response({ error: `No matching package found for ${source}` }, { status: 404 });
 +        }
 +        const next = await readPlugins(cwd);
 +        // The last package API is already stopped and may now be deleted.
@@ -924,7 +960,23 @@ index 1c0670c..851a3b9 100644
 +            { status: 403 },
 +          );
 +        }
-+        await packageManager.update(source);
++        // pi updates only npm and git sources. Its update() also reads a local
++        // source as CLI input relative to the cwd (see removePackage), so a local
++        // entry stored relative to its settings folder would not be found.
++        if (!source || !isLocalPackageSource(source)) await packageManager.update(source);
++      } else if (body.action === "disable-extension" || body.action === "enable-extension") {
++        const found = await setStandaloneExtensionEnabled(packageManager, settingsManager, {
++          cwd,
++          agentDir,
++          path: body.path as string,
++          scope,
++          enabled: body.action === "enable-extension",
++        });
++        if (!found) {
++          return response({ error: `No matching extension found for ${body.path}` }, { status: 404 });
++        }
++        // A standalone extension is not a package: no package lifecycle runs.
++        return response(await readPlugins(cwd));
 +      } else if (body.action === "disable") {
 +        if (!source) return response({ error: "source required" }, { status: 400 });
 +        setPackagesDisabled(settingsManager, [source], scope, true);
@@ -935,7 +987,18 @@ index 1c0670c..851a3b9 100644
 +        await settingsManager.flush();
 +      } else {
 +        return response({ error: `Unsupported action: ${body.action}` }, { status: 400 });
-+      }
+       }
+-    } else if (body.action === "disable") {
+-      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
+-      setPackagesDisabled(settingsManager, [source], scope, true);
+-      await settingsManager.flush();
+-    } else if (body.action === "enable") {
+-      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
+-      setPackagesDisabled(settingsManager, [source], scope, false);
+-      await settingsManager.flush();
+-    } else {
+-      return NextResponse.json({ error: `Unsupported action: ${body.action}` }, { status: 400 });
+-    }
  
 -    return NextResponse.json(await readPlugins(body.cwd));
 +      const settingsErrors = settingsManager.drainErrors();
@@ -948,77 +1011,12 @@ index 1c0670c..851a3b9 100644
 +      return response({ ...next, ...lifecycle });
 +    });
    } catch (error) {
--    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+-    return NextResponse.json({ error: errorMessage(error) }, { status: 500 });
 +    if (error instanceof RequestBodyError) return response({ error: error.message }, { status: error.status });
 +    return response({ error: "Plugin operation could not be completed; check installation and settings" }, { status: 500 });
-   }
- }
-diff --git a/app/api/sessions/runtime-route.test.mjs b/app/api/sessions/runtime-route.test.mjs
-index a4f79a0..28f1271 100644
---- a/app/api/sessions/runtime-route.test.mjs
-+++ b/app/api/sessions/runtime-route.test.mjs
-@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
- import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
- import { tmpdir } from "node:os";
- import { join } from "node:path";
--import { gunzipSync } from "node:zlib";
- import test from "node:test";
- import { createJiti } from "jiti";
- 
-@@ -76,7 +75,7 @@ test("list versions expose idle session creation, rename and deletion to other w
-   assert.equal((await (await getRunningSessions()).json()).sessionListVersion, deleted.sessionListVersion);
- });
- 
--test("session listing returns a gzip-compressed response when the client accepts it", async (t) => {
-+test("session listing returns ordinary JSON for Next's production server", async (t) => {
-   const dir = await mkdtemp(join(tmpdir(), "pi-web-list-gzip-"));
-   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-   process.env.PI_CODING_AGENT_DIR = dir;
-@@ -99,9 +98,9 @@ test("session listing returns a gzip-compressed response when the client accepts
-   }));
- 
-   assert.equal(response.status, 200);
--  assert.equal(response.headers.get("Content-Encoding"), "gzip");
--  assert.match(response.headers.get("Vary") ?? "", /(?:^|,\s*)Accept-Encoding(?:\s*,|$)/i);
--  const payload = JSON.parse(gunzipSync(Buffer.from(await response.arrayBuffer())).toString("utf8"));
-+  assert.equal(response.headers.get("Content-Encoding"), null);
-+  assert.match(response.headers.get("Content-Type") ?? "", /^application\/json\b/i);
-+  const payload = await response.json();
-   assert.equal(payload.sessions[0].firstMessage, firstMessage);
- });
- 
-@@ -313,9 +312,9 @@ test("live detail and state routes work without a persisted JSONL file", async (
-   });
- });
- 
--test("session detail returns a gzip-compressed response when the client accepts it", async (t) => {
-+test("session detail returns ordinary JSON for Next's production server", async (t) => {
-   const previousRegistry = globalThis.__piSessions;
--  const id = "live-route-gzip-test";
-+  const id = "live-route-json-test";
-   const timestamp = "2026-09-05T00:00:00.000Z";
-   const firstMessage = "large session detail content ".repeat(500);
-   const entry = {
-@@ -331,7 +330,7 @@ test("session detail returns a gzip-compressed response when the client accepts
-     getLeafId: () => entry.id,
-     getTree: () => [],
-     getSessionName: () => undefined,
--    getSessionFile: () => `/tmp/pi-web-live-route-gzip-${process.pid}.jsonl`,
-+    getSessionFile: () => `/tmp/pi-web-live-route-json-${process.pid}.jsonl`,
-   };
-   globalThis.__piSessions = new Map([[id, {
-     isAlive: () => true,
-@@ -353,7 +352,8 @@ test("session detail returns a gzip-compressed response when the client accepts
-   );
- 
-   assert.equal(response.status, 200);
--  assert.equal(response.headers.get("Content-Encoding"), "gzip");
--  const payload = JSON.parse(gunzipSync(Buffer.from(await response.arrayBuffer())).toString("utf8"));
-+  assert.equal(response.headers.get("Content-Encoding"), null);
-+  assert.match(response.headers.get("Content-Type") ?? "", /^application\/json\b/i);
-+  const payload = await response.json();
-   assert.equal(payload.info.firstMessage, firstMessage);
- });
+   } finally {
+     // The provider lists share one extension-loaded runtime, and a package can
+     // add or drop a provider; an update that failed halfway may have, too. An
 diff --git a/app/paseo/setup/page.tsx b/app/paseo/setup/page.tsx
 new file mode 100644
 index 0000000..fa8d06c
@@ -1034,10 +1032,10 @@ index 0000000..fa8d06c
 +  redirect(`/?${params}`);
 +}
 diff --git a/app/settings.css b/app/settings.css
-index 66e0880..7f2332b 100644
+index 835b99b..f75f3af 100644
 --- a/app/settings.css
 +++ b/app/settings.css
-@@ -2427,3 +2427,16 @@
+@@ -2918,3 +2918,16 @@ select.mcp-add-input {
      }
    }
  }
@@ -1055,25 +1053,26 @@ index 66e0880..7f2332b 100644
 +  min-width: 0;
 +}
 diff --git a/components/AppShell.tsx b/components/AppShell.tsx
-index c50b18f..1abc647 100644
+index 4becc5e..73c1506 100644
 --- a/components/AppShell.tsx
 +++ b/components/AppShell.tsx
-@@ -1121,6 +1121,9 @@ export function AppShell() {
-   }, [newSessionDraftKey]);
+@@ -1836,6 +1836,10 @@ export function AppShell() {
+   ) : null;
    const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
    const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
++  // /paseo/setup redirects to /?cwd=…&settings=plugins: open Settings › Plugins once a project is open.
 +  useEffect(() => {
-+    if (projectTrustCwd && searchParams.get("settings") === "plugins") setSettingsSection("plugins");
-+  }, [projectTrustCwd, searchParams]);
-   // While restoring initial session from URL, don't show the placeholder
-   const showPlaceholder = initialSessionRestored && !showChat;
- 
++    if (projectTrustCwd && searchParams.get("settings") === "plugins") openSettingsSection("plugins");
++  }, [projectTrustCwd, searchParams, openSettingsSection]);
+   const hasRecentProjects = useMemo(
+     () => sessionCatalog.some((session) => Boolean(session.projectRoot ?? session.cwd)),
+     [sessionCatalog],
 diff --git a/components/PaseoPluginPanel.behavior.test.mjs b/components/PaseoPluginPanel.behavior.test.mjs
 new file mode 100644
-index 0000000..dc5c30c
+index 0000000..4716f44
 --- /dev/null
 +++ b/components/PaseoPluginPanel.behavior.test.mjs
-@@ -0,0 +1,902 @@
+@@ -0,0 +1,1076 @@
 +import assert from "node:assert/strict";
 +import fs from "node:fs";
 +import { fileURLToPath } from "node:url";
@@ -1089,7 +1088,7 @@ index 0000000..dc5c30c
 +// Run the actual panel and callbacks with a small hook scheduler. Fetch and
 +// timers are isolated; JSX retains the real button props and displayed text.
 +function fixture(t, { status = {}, fetch } = {}) {
-+  const hooks = [], effects = [], requests = [], timers = new Map(), deadlines = new Map();
++  const hooks = [], effects = [], requests = [], timers = new Map(), deadlines = new Map(), periods = new Map();
 +  let now = Date.now();
 +  let cursor = 0, tree, props = { cwd: "/fixture/project" }, nextTimer = 0;
 +  const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
@@ -1117,9 +1116,9 @@ index 0000000..dc5c30c
 +  const blocks = Object.fromEntries(["ConfigButton", "ConfigDetailActions", "ConfigDetailGrid", "ConfigDetailGridRow", "ConfigFooterStatus", "ConfigSectionTitle", "ConfigSwitch"].map((name) => [name, name]));
 +  const sandbox = vm.createContext({
 +    fetch: async (url, options) => { requests.push({ url, options }); return fetch ? fetch(url, options) : Response.json(status); },
-+    document: { hidden: false }, navigator: {}, console, AbortController, Date: { now: () => now },
-+    setInterval(callback) { const id = ++nextTimer; timers.set(id, callback); return id; },
-+    clearInterval(id) { timers.delete(id); },
++    document: { hidden: false }, navigator: {}, console, AbortController, Date: { now: () => now, parse: Date.parse },
++    setInterval(callback, period) { const id = ++nextTimer; timers.set(id, callback); periods.set(id, period); return id; },
++    clearInterval(id) { timers.delete(id); periods.delete(id); },
 +    setTimeout(callback, delay) { const id = ++nextTimer; deadlines.set(id, { callback, at: now + delay }); return id; },
 +    clearTimeout(id) { deadlines.delete(id); },
 +  });
@@ -1164,7 +1163,7 @@ index 0000000..dc5c30c
 +  }
 +  t.after(() => { for (const hook of hooks) hook?.cleanup?.(); });
 +  render();
-+  return { render, text: () => text(tree), button, elements: () => elements(tree), settle, requests, timers, deadlines, advance };
++  return { render, text: () => text(tree), button, elements: () => elements(tree), settle, requests, timers, deadlines, advance, periods: () => [...periods.values()] };
 +}
 +
 +test("Paseo Stop stays available while a paused daemon is still running", async (t) => {
@@ -1976,23 +1975,209 @@ index 0000000..dc5c30c
 +  assert.match(f.text(), /標的已變更.*解除啟動等待/);
 +  assert.doesNotMatch(f.text(), /服務已確認就緒/);
 +});
++
++// Agent Connect start feedback (pi1, 2026-12-23): the page read the status every 5 s and, on a failed start, said only
++// "check the diagnostics". It now reads every second while a start is tracked, names the plugin's error code in plain
++// words, says at once when the plugin scheduled nothing, and does not end a new start on an earlier start's error.
++const STARTED_AT = "2026-12-23T02:00:00.000Z";
++const stoppedStatus = { phase: "stopped", enabled: false, packageEnabled: true, configuration: { target: "paseo" }, daemon: { running: false, healthy: false } };
++const startingStatus = { phase: "starting", enabled: true, packageEnabled: true, configuration: { target: "paseo" }, activeTarget: "paseo", daemon: { running: true, healthy: false } };
++const runningStatus = { phase: "running", enabled: true, packageEnabled: true, configuration: { target: "paseo" }, activeTarget: "paseo", daemon: { running: true, healthy: true } };
++function startFixture(t, afterStart, receipt = { phase: "starting", scheduled: true, startedAt: STARTED_AT }) {
++  const state = { activated: false, reads: 0, posts: 0 };
++  const f = fixture(t, { fetch: async (_url, options) => {
++    if (options?.method === "POST") { state.posts++; state.activated = true; return Response.json(receipt); }
++    if (!state.activated) return Response.json(stoppedStatus);
++    return Response.json(afterStart(state.reads++));
++  } });
++  return { f, state };
++}
++
++test("a tracked start reads the status every second and returns to five seconds once it is ready", async (t) => {
++  let ready = false;
++  const { f } = startFixture(t, () => ready ? runningStatus : startingStatus);
++  await f.settle();
++  assert.deepEqual(f.periods(), [5000], "an idle page keeps its five-second poll");
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  assert.equal(f.button("啟動中，等待就緒…").props.disabled, true);
++  assert.deepEqual(f.periods(), [1000], "one poll, every second, while the start is tracked");
++  ready = true;
++  for (const poll of f.timers.values()) poll();
++  await f.settle();
++  assert.match(f.text(), /服務已確認就緒/);
++  assert.deepEqual(f.periods(), [5000]);
++});
++
++test("a failed start names the plugin's reason and code on the first status read stamped after the start", async (t) => {
++  const { f, state } = startFixture(t, () => ({ ...stoppedStatus, phase: "error", errorCode: "DAEMON_IDENTITY_UNSAFE", errorAt: "2026-12-23T02:00:01.500Z" }));
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  assert.equal(state.reads, 1, "only the receipt-following status read happened");
++  assert.equal(f.button("啟動服務").props.disabled, false, "this start's own error ends the wait at once");
++  assert.match(f.text(), /啟動服務回報失敗：背景服務的身分檔（\.pi-paseo-owner\.json）權限太寬.*600.*（代碼 DAEMON_IDENTITY_UNSAFE）/);
++  assert.doesNotMatch(f.text(), /請檢查診斷後再決定下一步/);
++  assert.equal(state.posts, 1);
++});
++
++test("an unlisted plugin code is shown as it is with a pointer to the plugin log", async (t) => {
++  const { f } = startFixture(t, () => ({ ...stoppedStatus, phase: "error", errorCode: "DAEMON_SOMETHING_NEW", errorAt: "2026-12-23T02:00:02.000Z" }));
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  assert.match(f.text(), /啟動服務回報失敗：外掛回報錯誤（代碼 DAEMON_SOMETHING_NEW），請查看外掛紀錄。/);
++});
++
++test("an error stamped before the start began belongs to an earlier start and does not end this one", async (t) => {
++  let ready = false;
++  const earlier = { ...stoppedStatus, phase: "error", errorCode: "DAEMON_IDENTITY_UNSAFE", errorAt: "2026-12-23T01:59:58.000Z" };
++  const { f } = startFixture(t, () => ready ? runningStatus : earlier);
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  for (let read = 0; read < 3; read++) {
++    for (const poll of f.timers.values()) poll();
++    await f.settle();
++    assert.equal(f.button("啟動中，等待就緒…").props.disabled, true, `read ${read + 2} still shows the earlier error`);
++  }
++  assert.doesNotMatch(f.text(), /啟動服務回報失敗/);
++  ready = true;
++  for (const poll of f.timers.values()) poll();
++  await f.settle();
++  assert.match(f.text(), /服務已確認就緒/);
++});
++
++test("a start the plugin did not schedule is reported at once instead of after the deadline", async (t) => {
++  const { f, state } = startFixture(t, () => stoppedStatus, { phase: "disabled", startedAt: STARTED_AT });
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  assert.match(f.text(), /服務沒有開始啟動：外掛沒有排程背景服務.*不必再等待/);
++  assert.equal(f.button("啟動服務").props.disabled, false);
++  assert.equal(f.deadlines.size, 0, "no start deadline is armed");
++  assert.equal(state.posts, 1);
++});
++
++test("the start deadline adds the latest error of this start, never an earlier one", async (t) => {
++  for (const [errorAt, expected] of [["2026-12-23T02:00:03.000Z", true], ["2026-12-23T01:59:00.000Z", false]]) {
++    const { f } = startFixture(t, () => ({ ...startingStatus, errorCode: "PORT_UNAVAILABLE", errorAt }));
++    await f.settle();
++    f.button("啟動服務").props.onClick();
++    await f.settle();
++    await f.advance(120_000);
++    assert.match(f.text(), /結果尚未確認.*不會自動重送/);
++    if (expected) assert.match(f.text(), /最近一次錯誤：背景服務需要的連接埠已被占用。（代碼 PORT_UNAVAILABLE）/);
++    else assert.doesNotMatch(f.text(), /最近一次錯誤/);
++  }
++});
++
++// Agent Connect start confirmation (Native v0.2.23 review, 2026-12-23): the daemon reports healthy about a second before
++// the plugin writes phase "running", and the plugin can still fail after that first healthy read (it checks the daemon's
++// identity next). The page announced "ready" on health alone, dropped back to the five-second poll, and so showed the
++// 服務狀態 row as 正在啟動 for another ~6 s; a failure that came after that read showed 需要處理 with no reason.
++function statusRow(f) {
++  const row = f.elements().find((node) => node.type === "ConfigDetailGridRow" && node.props.label === "服務狀態");
++  assert.ok(row, "the 服務狀態 row exists");
++  const flat = (node) => Array.isArray(node) ? node.map(flat).join("") : node === null || node === undefined || typeof node === "boolean" ? "" : typeof node === "object" ? flat(node.props?.children) : String(node);
++  return flat(row.props.children);
++}
++const healthyStartingStatus = { ...startingStatus, daemon: { running: true, healthy: true } };
++
++test("a healthy daemon is not a confirmed start until the plugin reports running; the row and the notice then change together", async (t) => {
++  let step = "starting";
++  const { f } = startFixture(t, () => step === "starting" ? startingStatus : step === "healthy" ? healthyStartingStatus : runningStatus);
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  assert.equal(statusRow(f), "正在啟動");
++  step = "healthy";
++  for (const poll of f.timers.values()) poll();
++  await f.settle();
++  assert.doesNotMatch(f.text(), /服務已確認就緒/, "health alone does not confirm the start");
++  assert.equal(f.button("啟動中，等待就緒…").props.disabled, true, "the start stays tracked");
++  assert.deepEqual(f.periods(), [1000], "and keeps the one-second poll");
++  assert.equal(statusRow(f), "正在啟動");
++  step = "running";
++  for (const poll of f.timers.values()) poll();
++  await f.settle();
++  assert.match(f.text(), /服務已確認就緒/);
++  assert.equal(statusRow(f), "服務已啟動", "the row reads started on the same status read that confirms the start");
++  assert.deepEqual(f.periods(), [5000]);
++});
++
++test("a start that fails after the daemon first reports healthy is never announced ready and names its reason", async (t) => {
++  let failed = false;
++  const failure = { ...healthyStartingStatus, phase: "error", errorCode: "DAEMON_IDENTITY_UNSAFE", errorAt: "2026-12-23T02:00:06.000Z" };
++  const { f, state } = startFixture(t, () => failed ? failure : healthyStartingStatus);
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  for (let read = 0; read < 4; read++) { for (const poll of f.timers.values()) poll(); await f.settle(); }
++  assert.doesNotMatch(f.text(), /服務已確認就緒/);
++  assert.deepEqual(f.periods(), [1000]);
++  failed = true;
++  for (const poll of f.timers.values()) poll();
++  await f.settle();
++  assert.doesNotMatch(f.text(), /服務已確認就緒/);
++  assert.match(f.text(), /啟動服務回報失敗：背景服務的身分檔（\.pi-paseo-owner\.json）權限太寬.*（代碼 DAEMON_IDENTITY_UNSAFE）/);
++  assert.match(statusRow(f), /^需要處理：背景服務的身分檔.*（代碼 DAEMON_IDENTITY_UNSAFE）$/);
++  assert.equal(f.button("啟動服務").props.disabled, false);
++  assert.equal(state.posts, 1);
++});
++
++test("a failed phase shows its reason in the 服務狀態 row even when no start is tracked", async (t) => {
++  const f = fixture(t, { status: { ...stoppedStatus, phase: "error", errorCode: "CONFIG_CORRUPT", errorAt: "2026-12-23T01:00:00.000Z" } });
++  await f.settle();
++  assert.equal(statusRow(f), "需要處理：Paseo 設定檔已損壞，外掛不會覆寫它。（代碼 CONFIG_CORRUPT）");
++  const g = fixture(t, { status: { ...stoppedStatus, phase: "failed" } });
++  await g.settle();
++  assert.equal(statusRow(g), "需要處理；外掛沒有回報原因，請檢查診斷。");
++});
++
++test("a failure after the page announced the start ready replaces the announcement with the reason", async (t) => {
++  let failed = false;
++  const { f } = startFixture(t, () => failed ? { ...runningStatus, phase: "error", errorCode: "DAEMON_UNREACHABLE", errorAt: "2026-12-23T02:00:20.000Z", daemon: { running: true, healthy: false } } : runningStatus);
++  await f.settle();
++  f.button("啟動服務").props.onClick();
++  await f.settle();
++  assert.match(f.text(), /服務已確認就緒/);
++  failed = true;
++  for (const poll of f.timers.values()) poll();
++  await f.settle();
++  assert.doesNotMatch(f.text(), /服務已確認就緒/);
++  assert.match(f.text(), /Agent Connect 服務啟動後回報失敗：背景服務已啟動，但沒有回應。（代碼 DAEMON_UNREACHABLE）/);
++  assert.match(statusRow(f), /^需要處理：背景服務已啟動，但沒有回應。/);
++});
 diff --git a/components/PaseoPluginPanel.tsx b/components/PaseoPluginPanel.tsx
 new file mode 100644
-index 0000000..b83d71b
+index 0000000..85e85d6
 --- /dev/null
 +++ b/components/PaseoPluginPanel.tsx
-@@ -0,0 +1,361 @@
+@@ -0,0 +1,399 @@
 +"use client";
 +
 +import { useCallback, useEffect, useRef, useState } from "react";
 +import { ConfigButton, ConfigDetailActions, ConfigDetailGrid, ConfigDetailGridRow, ConfigFooterStatus, ConfigSectionTitle, ConfigSwitch } from "./SettingsUi";
-+import { PASEO_PROVIDERS, CONNECTION_TARGETS, connectionTarget, isConnectionTarget, type ConnectionTarget, paseoModelCatalog, paseoProviderLabel, paseoPublicStatus, safePaseoPairUrl, agentCollaborationResult, type PaseoConfigInput, type PaseoModelCatalog, type PaseoPublicStatus } from "@/lib/paseo-ui";
++import { PASEO_PROVIDERS, CONNECTION_TARGETS, connectionTarget, isConnectionTarget, type ConnectionTarget, paseoModelCatalog, paseoProviderLabel, paseoPublicStatus, paseoFailureText, safePaseoPairUrl, agentCollaborationResult, type PaseoConfigInput, type PaseoModelCatalog, type PaseoPublicStatus } from "@/lib/paseo-ui";
 +
 +const STATUS_FRESH_MS = 15_000;
 +const START_WAIT_MS = 120_000;
++// While a start is tracked the status is read every second instead of every five; a tick that finds the previous
++// read still pending is skipped. The deadline stays START_WAIT_MS; nothing is ever resent.
++const START_POLL_MS = 1_000;
++const IDLE_POLL_MS = 5_000;
 +const REQUEST_TIMEOUT_MS = 30_000;
 +const DISABLE_TIMEOUT_MS = 120_000;
 +const REQUEST_TIMEOUT_MESSAGE = "Agent Connect 要求逾時；操作結果尚未確認。請重新整理狀態後再決定下一步。";
++const NOT_STARTED_MESSAGE = "服務沒有開始啟動：外掛沒有排程背景服務，狀態仍是「已停止」，不必再等待。常見原因是舊版留下的停止紀錄；請更新 Agent Connect 外掛，或查看外掛紀錄。";
++
++// A start is confirmed only by a phase the plugin sets once its daemon is up (runtime.activate writes "running"). A
++// healthy daemon alone is not enough: the plugin still checks the daemon's identity after that and can end in "error"
++// (DAEMON_IDENTITY_UNSAFE). A runtime that reports no phase at all keeps the old health-only confirmation.
++const STARTED_PHASES = new Set(["running", "ready", "paired", "complete"]);
++const FAILED_PHASES = new Set(["error", "failed"]);
++const FAILED_WITHOUT_REASON = "需要處理；外掛沒有回報原因，請檢查診斷。";
 +
 +const PHASE_LABELS: Record<string, string> = {
 +  restart_required: "需要重新啟動；請先停止 Agent Connect 服務，再按「啟動服務」。",
@@ -2049,7 +2234,7 @@ index 0000000..b83d71b
 +  const [startWaiting, setStartWaiting] = useState(false);
 +  const [startUnconfirmed, setStartUnconfirmed] = useState(false);
 +  const requestVersions = useRef({ workspace: 0, refresh: 0, action: 0, mutation: false, pendingRefresh: 0 });
-+  const startTracking = useRef<{ workspace: number; target: string; statusReads: number; timer: ReturnType<typeof setTimeout> } | null>(null);
++  const startTracking = useRef<{ workspace: number; target: string; statusReads: number; startedAt: string | null; timer: ReturnType<typeof setTimeout> } | null>(null);
 +  const unconfirmedStart = useRef<{ workspace: number; target: string } | null>(null);
 +  const nameEdited = useRef(false);
 +  const targetEdited = useRef(false);
@@ -2072,24 +2257,34 @@ index 0000000..b83d71b
 +  const savedCollaboration = status.configuration?.agentCollaboration === true;
 +  const collaborationDirty = collaborationSupported && collaboration !== savedCollaboration;
 +  const lastStatusAt = useRef(0);
++  const readyAnnounced = useRef(0);
++  const latestStatus = useRef<PaseoPublicStatus>({});
 +
 +  const clearStartTracking = (updateState = true) => {
++    readyAnnounced.current = 0;
 +    if (startTracking.current) clearTimeout(startTracking.current.timer);
 +    startTracking.current = null;
 +    unconfirmedStart.current = null;
 +    if (updateState) { setStartWaiting(false); setStartUnconfirmed(false); }
 +  };
 +
-+  const beginStartTracking = (workspace: number, targetId: string) => {
++  // An error the plugin recorded before the host received this start belongs to an earlier attempt (both times are
++  // the host's clock). Without either time the first status read after the receipt is treated as possibly stale.
++  const staleError = (next: PaseoPublicStatus, startedAt: string | null | undefined) =>
++    Boolean(startedAt && next.errorAt && Date.parse(next.errorAt) < Date.parse(startedAt));
++
++  const beginStartTracking = (workspace: number, targetId: string, startedAt: string | null) => {
 +    clearStartTracking(false);
-+    const tracking = { workspace, target: targetId, statusReads: 0, timer: undefined as unknown as ReturnType<typeof setTimeout> };
++    const tracking = { workspace, target: targetId, statusReads: 0, startedAt, timer: undefined as unknown as ReturnType<typeof setTimeout> };
 +    tracking.timer = setTimeout(() => {
 +      if (startTracking.current !== tracking) return;
 +      startTracking.current = null;
 +      setStartWaiting(false);
 +      unconfirmedStart.current = { workspace, target: targetId };
 +      setStartUnconfirmed(true);
-+      setNotice("啟動要求逾時，結果尚未確認；請重新整理狀態。本頁不會自動重送啟動。");
++      const last = latestStatus.current;
++      const reason = staleError(last, startedAt) ? "" : paseoFailureText(last.errorCode);
++      setNotice(`啟動要求逾時，結果尚未確認；請重新整理狀態。本頁不會自動重送啟動。${reason ? ` 最近一次錯誤：${reason}` : ""}`);
 +    }, START_WAIT_MS);
 +    startTracking.current = tracking;
 +    setStartWaiting(true);
@@ -2104,6 +2299,7 @@ index 0000000..b83d71b
 +      const next = paseoPublicStatus(await request(cwd));
 +      if (workspace !== versions.workspace || version !== versions.refresh) return;
 +      lastStatusAt.current = Date.now();
++      latestStatus.current = next;
 +      const nextTarget = next.configuration?.target ?? next.selectedTarget ?? "paseo";
 +      const tracking = startTracking.current;
 +      const uncertain = unconfirmedStart.current;
@@ -2111,14 +2307,18 @@ index 0000000..b83d71b
 +      if (watchedStart) {
 +        if (tracking?.workspace === workspace) tracking.statusReads++;
 +        const savedChanged = nextTarget !== watchedStart.target;
-+        const terminal = next.phase === "error" || next.phase === "failed";
++        const terminal = FAILED_PHASES.has(next.phase ?? "");
 +        const restartRequired = next.phase === "restart_required" && !next.configurationPending;
 +        // host-api.lifecycle can acknowledge scheduling before runtime.activate
 +        // updates desiredEnabled/phase. Its first status read may still be stale.
-+        const terminalConfirmed = terminal && (!tracking || tracking.statusReads > 1);
++        // An error stamped after this start began is this start's own; one stamped before it is an earlier start's.
++        const stale = staleError(next, tracking?.startedAt);
++        const ownError = Boolean(tracking?.startedAt && next.errorAt && !stale);
++        const terminalConfirmed = terminal && !stale && (ownError || !tracking || tracking.statusReads > 1);
 +        const healthy = next.enabled !== false && next.daemon?.healthy === true && !next.configurationPending;
 +        const activeMatches = !next.activeTarget || next.activeTarget === watchedStart.target;
-+        const ready = next.phase !== "restart_required" && healthy && activeMatches;
++        const phaseStarted = next.phase === undefined || STARTED_PHASES.has(next.phase);
++        const ready = phaseStarted && healthy && activeMatches;
 +        const activeChangedAfterReady = next.phase !== "restart_required" && healthy && Boolean(next.activeTarget) && !activeMatches;
 +        // A stopped snapshot immediately after `scheduled: true` can be stale.
 +        // Only use it to resolve a direct request timeout's unknown result; the
@@ -2127,11 +2327,19 @@ index 0000000..b83d71b
 +        if (savedChanged || terminalConfirmed || restartRequired || ready || activeChangedAfterReady || confirmedStopped) {
 +          clearStartTracking();
 +          if (savedChanged || activeChangedAfterReady) setNotice("連線標的已變更；已解除啟動等待。請確認目前與已儲存的標的。");
-+          else if (terminalConfirmed) setNotice("啟動服務回報失敗；請檢查診斷後再決定下一步。");
++          else if (terminalConfirmed) {
++            const reason = paseoFailureText(next.errorCode);
++            setNotice(reason ? `啟動服務回報失敗：${reason}` : "啟動服務回報失敗；請檢查診斷後再決定下一步。");
++          }
 +          else if (restartRequired) setNotice("Agent Connect 需要重新啟動；請先停止服務，再手動啟動。");
-+          else if (ready) setNotice("Agent Connect 服務已確認就緒。");
++          else if (ready) { setNotice("Agent Connect 服務已確認就緒。"); readyAnnounced.current = workspace; }
 +          else if (confirmedStopped) setNotice("已確認服務尚未啟動；檢查狀態後可手動重試。");
 +        }
++      } else if (readyAnnounced.current === workspace && FAILED_PHASES.has(next.phase ?? "")) {
++        // The service failed after this page announced it ready: the announcement must not stay on screen.
++        readyAnnounced.current = 0;
++        const reason = paseoFailureText(next.errorCode);
++        setNotice(reason ? `Agent Connect 服務啟動後回報失敗：${reason}` : "Agent Connect 服務啟動後回報失敗；請檢查診斷後再決定下一步。");
 +      }
 +      if (observedTarget.current !== nextTarget || next.configurationPending) { setPairUrl(null); setCatalogs([]); }
 +      observedTarget.current = nextTarget;
@@ -2175,9 +2383,9 @@ index 0000000..b83d71b
 +    const timer = setInterval(() => {
 +      if (lastStatusAt.current && Date.now() - lastStatusAt.current >= STATUS_FRESH_MS) setStatusCurrent(false);
 +      if (!document.hidden) void refresh();
-+    }, 5000);
++    }, startWaiting ? START_POLL_MS : IDLE_POLL_MS);
 +    return () => clearInterval(timer);
-+  }, [disabled, status.packageEnabled, refresh]);
++  }, [disabled, status.packageEnabled, refresh, startWaiting]);
 +  useEffect(() => { if (disabled || status.packageEnabled === false || status.enabled === false || !statusCurrent) { setPairUrl(null); setCatalogs([]); } }, [disabled, status.packageEnabled, status.enabled, statusCurrent]);
 +
 +  const action = async (kind: "activate" | "disable" | "diagnose" | "pair" | "config" | "models", provider?: string) => {
@@ -2225,8 +2433,11 @@ index 0000000..b83d71b
 +        const applied = agentCollaborationResult(result.agentCollaborationApplied);
 +        const turnedOn = paseoPublicStatus(result).configuration?.agentCollaboration === true;
 +        if (kind === "activate" && result.scheduled === true) {
-+          beginStartTracking(workspace, savedTarget.id);
++          beginStartTracking(workspace, savedTarget.id, typeof result.startedAt === "string" && Number.isFinite(Date.parse(result.startedAt)) ? result.startedAt : null);
 +          setNotice("Agent Connect 服務已排入背景啟動；啟動中，等待服務就緒。");
++        } else if (kind === "activate" && (result.phase === "disabled" || result.phase === "stopped")) {
++          // The plugin did not schedule its supervisor: nothing will start, so say so now instead of waiting.
++          setNotice(NOT_STARTED_MESSAGE);
 +        } else setNotice(kind !== "config" ? (kind === "disable" ? "已要求停止 Agent Connect 服務。" : "Agent Connect 啟動要求已送出；正在確認服務狀態。")
 +          : applied === "applied" ? (turnedOn
 +            ? "設定已儲存。代理協作已開啟：之後新開的對話才有協作工具，已開著的對話維持原樣。"
@@ -2267,7 +2478,7 @@ index 0000000..b83d71b
 +      </p>
 +      {!statusCurrent && Object.keys(status).length > 0 && <p role="status" style={{ fontSize: 12, margin: 0 }}>狀態尚未確認；以下為上次取得的資訊。請重新整理或檢查診斷。</p>}
 +      <ConfigDetailGrid>
-+        <ConfigDetailGridRow label="服務狀態">{disabled ? "插件已停用" : PHASE_LABELS[status.phase ?? ""] ?? status.phase ?? "尚未取得"}</ConfigDetailGridRow>
++        <ConfigDetailGridRow label="服務狀態">{disabled ? "插件已停用" : FAILED_PHASES.has(status.phase ?? "") ? (paseoFailureText(status.errorCode) ? `需要處理：${paseoFailureText(status.errorCode)}` : FAILED_WITHOUT_REASON) : PHASE_LABELS[status.phase ?? ""] ?? status.phase ?? "尚未取得"}</ConfigDetailGridRow>
 +        <ConfigDetailGridRow label="Agent Connect 服務">{status.daemon?.healthy ? "連線正常" : status.daemon?.running ? "程序執行中，等待連線確認" : status.daemon?.running === false ? "尚未啟動" : "尚未確認"}</ConfigDetailGridRow>
 +        <ConfigDetailGridRow label="Pi 插件">{status.packageInstalled ? (packageDisabled ? "已安裝／已停用" : "已安裝／已啟用") : "尚未確認"}</ConfigDetailGridRow>
 +        <ConfigDetailGridRow label="連線元件安裝">{status.daemon?.installed ? "已安裝" : "尚未確認"}</ConfigDetailGridRow>
@@ -2344,18 +2555,18 @@ index 0000000..b83d71b
 +  );
 +}
 diff --git a/components/PluginsConfig.tsx b/components/PluginsConfig.tsx
-index 83fddc9..53252fc 100644
+index 2c1d1d3..090cadd 100644
 --- a/components/PluginsConfig.tsx
 +++ b/components/PluginsConfig.tsx
 @@ -48,6 +48,7 @@ import {
    ConfigTrustNotice,
  } from "./SettingsUi";
- import { itemsToSwitch, projectTrustReloadKey } from "./settings-ui-helpers";
+ import { itemsToSwitch, projectTrustReloadKey, scopeLabel } from "./settings-ui-helpers";
 +import { PaseoPluginPanel } from "./PaseoPluginPanel";
- 
- type PluginScope = PluginPackageInfo["scope"];
- type PluginAction = "install" | "remove" | "update" | "disable" | "enable";
-@@ -400,7 +401,7 @@ function PackageDetail({
+ import type { Translate } from "@/lib/i18n/types";
+ import { readJsonOrThrow } from "@/lib/fetch-json";
+ import { errorMessage } from "@/lib/errors";
+@@ -385,7 +386,7 @@ function PackageDetail({
                  whiteSpace: "nowrap",
                }}
              >
@@ -2364,16 +2575,16 @@ index 83fddc9..53252fc 100644
              </span>
            </ConfigDetailHeaderInfo>
  
-@@ -516,6 +517,8 @@ function PackageDetail({
+@@ -507,6 +508,8 @@ function PackageDetail({
          </ConfigDetailGridRow>
        </ConfigDetailGrid>
  
 +      {pkg.packageName === "@woowtech/pi-paseo" && <PaseoPluginPanel cwd={cwd} disabled={pkg.disabled} />}
 +
-       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-         <ConfigSectionTitle>{t("i18n.resolvedResources")}</ConfigSectionTitle>
-         <ResourceList pkg={pkg} />
-@@ -976,7 +979,7 @@ export function PluginsConfig({
+       {!pkg.disabled && (
+         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+           <ConfigSectionTitle>{t("i18n.resolvedResources")}</ConfigSectionTitle>
+@@ -1038,7 +1041,7 @@ export function PluginsConfig({
                              >
                                <ConfigStatusDot active={!pkg.disabled} color={statusColor(pkg.status)} />
                                <ConfigSidebarText className={`is-grow${pkg.disabled ? " is-muted" : ""}`}>
@@ -2383,23 +2594,24 @@ index 83fddc9..53252fc 100644
                                {updateStatuses[packageKey(pkg)]?.state === "update-available" && (
                                  <span title={t("i18n.updateAvailable")} className="skill-update-indicator">
 diff --git a/docs/agents/settings-ui.md b/docs/agents/settings-ui.md
-index 274b438..8e3a406 100644
+index 112847a..09805c6 100644
 --- a/docs/agents/settings-ui.md
 +++ b/docs/agents/settings-ui.md
-@@ -2,6 +2,7 @@
+@@ -14,6 +14,7 @@
  
  ## Plugins and skills
- - `/api/plugins` uses pi's `SettingsManager` + `DefaultPackageManager` for global/project package install, remove, update, enable and disable; disabling writes empty `extensions/skills/prompts/themes` arrays to the package entry.
+ - `/api/plugins` uses pi's `SettingsManager` + `DefaultPackageManager` for global/project package install, remove, update, enable and disable; disabling writes empty `extensions/skills/prompts/themes` arrays to the package entry. Remove drops the entry whose source matches the listed one exactly and then calls `remove()` (which uninstalls only npm and git sources), not `removeAndPersist()`: that takes CLI input, a local path relative to the cwd, while settings.json stores it relative to its own folder, so a relative local package never matched and stayed. A source the scope does not configure answers 404. `update()` reads a source the same way, so a local package's Update skips it: pi updates only npm and git sources. Every POST drops the provider routes' shared runtime, since a package can add or drop a provider ([models.md](models.md), Auth and model config). `/api/plugins/check` (`lib/plugin-updates.ts`) runs `npm view` in the selected folder, as pi does, so npm reads that project's `.npmrc` whether or not it is trusted, and `.npmrc` expands `${VAR}` from the child's environment into the registry it names. Its `npm` and `git` children therefore get `updateCheckEnvironment()`, the host environment without `PORT`, `NODE_ENV`, `NEXT_*` and `PI_WEB_PASSWORD` (ADR 0001).
 +- The optional `@woowtech/pi-paseo` integration receives confirmed install/enable/update/disable/remove events after settings writes succeed. Only the installed package identity activates its runtime. The host loads `src/host-api.mjs` from the installed package. Startup and package operations run the background service without creating a Pi conversation. Pairing, service controls, provider diagnostics and models appear inside Settings > Plugins > Paseo. Old `/paseo/setup` links redirect there. The protected `/api/plugin-paseo` pairing action returns a no-store link only after a deliberate click; the browser keeps it in component memory. Public status omits pairing URLs and legacy onboarding session IDs.
- - `/api/skills` lists through `DefaultResourceLoader`, so settings paths, package skills and project `.agents/skills` appear as the runtime sees them. Toggling a skill edits only the `disable-model-invocation` frontmatter key of its `SKILL.md`, so user formatting survives, and `PATCH /api/skills` edits only `.md` files (its roots also hold `auth.json`, settings and project files). `/api/skills/install` shells through `npx skills add ... --agent pi`; project installs run in the selected cwd.
- - **Group switches.** Each sidebar group of the Skills, Plugins and MCP panels (a skill scope, a package scope, an `mcp.json`; not standalone extensions) has a `ConfigSidebarGroupSwitch` in its heading row, so the 190px phone sidebar loses no height. As with the Models provider switch, it is on only while every row is: a partial group reads as off beside its `n/m` count and one click completes it. A panel whose group can hold rows its switch never turns on passes its own `checked` (MCP: `mcpGroupSwitchChecked()`), or the switch stays off for good. One request carries the list (`PATCH /api/skills` `filePaths`, `POST /api/plugins` `packages`, `POST /api/mcp` `set-enabled` `servers`) and answers per item, so a refused row does not stop the rest; what was left undone shows under the heading (`ConfigSidebarGroupStatus`). An entry already in the requested state is left alone; enabling keeps an entry's own keys such as `autoload`. `SettingsManager` never throws a failed load or write (`flush()` resolves), so the bulk plugin path reads `drainErrors()`, or an unreadable settings.json would report success. Disabling empties the four resource lists and keeps no filters, so a group switched off leaves an enabled filtered package on (the SDK reports every object entry as `filtered`) and says so; the bulk route refuses it.
- 
-@@ -10,3 +11,9 @@
+ - **Standalone extensions** (top-level, from `extensions/` or a settings path; #2162) have a switch in their detail header, with the package switch's busy, message and Reload session flow. `enable-extension` / `disable-extension` do what `pi config` does (`toggleTopLevelResource()`): the pattern is the path relative to the resource's `baseDir`, else the scope's settings folder (agent dir or `.pi`); every `+`/`-`/`!` entry whose target is that pattern goes (a plain entry stays: it is what lists a settings path, and the TUI's user-scope toggle dropping it loses the extension) and one `+pattern` / `-pattern` is appended to that scope's `extensions` through `setExtensionPaths()` / `setProjectExtensionPaths()`. The route resolves the listing first and writes only a path it lists for that scope (404 otherwise); a project one needs trust like a project package. They have no group switch: the Extensions group mixes both scopes.
+ - `/api/skills` lists through `DefaultResourceLoader`, so settings paths, package skills and project `.agents/skills` appear as the runtime sees them. The loader takes `noExtensions: true` (`lib/skills-service.ts`, #1226): extensions add skills only through `resources_discover` at `session_start`, which a listing never runs, so importing them added nothing and blocked the event loop on every Skills open, skill click and slash-palette open. Skills an extension discovers never showed there, before or since. Even an empty extension load re-keys the SDK's one-cwd factory cache, so a listing for a folder other than the running sessions' still makes their next start re-import. The detail pane lazily reads a selected skill through `/api/skills/content` and renders its post-frontmatter instructions as Markdown; that route permits only an exact file path returned by the same runtime loader and caps the regular-file read at 1 MiB, rather than becoming a general Markdown-file reader. Toggling a skill edits only the `disable-model-invocation` frontmatter key of its `SKILL.md`, so user formatting survives. `PATCH /api/skills` takes the panel's `cwd` and, like the content route, edits only a `filePath` the loader returns for it (#2003): a skill linked in from any folder, by its folder or by its file, switches, and the write lands on the file pi read it from, while `auth.json`, settings or a skill's other Markdown never get a frontmatter block. It checks no real path: a link to the skill's folder already lands anywhere, and the loader only returns a Markdown file with a frontmatter `description`. A write refused with `EACCES`/`EPERM`/`EROFS` answers 409 `code: "read_only"`, which the panel shows as `skills.readOnly`; the batch (`filePaths`) reports the same per file. `/api/skills/install` shells through `npx skills add ... --agent pi`; project installs run in the selected cwd. Every `npx` child (`runNpx()`: install, update, the search fallback) gets `npxEnvironment()`, the host environment without `PORT`, `NODE_ENV`, `NEXT_*` and the `PI_WEB_PASSWORD` login secret, as project commands do (ADR 0001): the package it runs is third-party code fetched from npm.
+ - **Skill diagnostics.** The Skills footer shows the `diagnostics` of the same `/api/skills` answer, what pi's TUI prints as `[Skill warnings]`, the way the Plugins footer shows its own: available updates first, otherwise a count that opens one line each. A `SKILL.md` without a description, or a second skill of one name, is otherwise only missing from the list. A collision's `path` is the file pi skipped, with nothing wrong in it, so `skillDiagnosticText()` words that line from `collision`: which copy was kept and which was skipped. They follow the folder and its trust, and leave out a collision with a skill an extension adds, since the listing loads no extensions.
+@@ -35,3 +36,10 @@
  - **Every add pane chooses global or project in one place:** a `ConfigSaveTarget` (scope switch aria-labelled `config.saveTo`, plus the path that choice writes to) first under the pane's title, where a detail pane shows its `ConfigScopeTag` and path. Skills, Plugins and MCP get it through `ConfigAddSourceHeading` (title, the catalog links at its right, then the save target); Sub-agents put it in the detail header in place of the tag while creating. The submit button stays where its flow needs it (Install under the source box or on each skill result, Save in the footer, Add at the end of the MCP form), with why it waits beside it, not under the save target. The path is shown whole, never cut short: it wraps after a separator (`<wbr>`), then anywhere. Sub-agents offer both scopes whatever the folder's trust: profiles are not project resources that wait for it.
  - **Why a control is unavailable is visible text** — a scope switch's `disabledReason` (under the switch's whole line, so controls passed as its `children` stay level with it), the note under a detail header, a footer summary that opens its diagnostics — never only a `title` tooltip, which a touch screen cannot show.
  - `ConfigTrustNotice` shows its button only when given `onTrust`; Settings › MCP passes AppShell's trust dialog through `SettingsPanel` (see **Trust from Settings** in [mcp-settings.md](mcp-settings.md)). Skills and Plugins take the page's `trust` and reload after a decision but have no Trust button; adding one needs `onOpenTrustDialog` passed to them and `mcpProjectTrustable()`'s rule.
 +
 +- Plugin/Paseo mutations parse bounded UTF-8 JSON objects before settings or runtime discovery (64 KiB plugins, 16 KiB Paseo). Reject malformed scopes/sources/cwds without SDK work; success and refusal responses use no-store. The Paseo panel pauses polls during mutations, ignores obsolete workspace/action responses, and expires readiness after 15 seconds without a confirmed status. Slow polls share one pending read. `restart_required` instructs Stop then Start and disables pairing/model reads until recovery. Runtime status cache invalidation remains the installed plugin’s responsibility.
++- Agent Connect start feedback: while an accepted start is tracked the Paseo panel reads the status every second (otherwise every 5 s); the 120-second deadline and the no-resend rule stay. The activate receipt adds `startedAt` (host clock, taken before the plugin is asked). Public status carries only `errorCode` (the plugin's listed codes and code families; any other code becomes `RUNTIME_FAILED`) and its `errorAt`. An error stamped after `startedAt` ends the wait at once with a plain Traditional-Chinese reason and the code (an unlisted code is shown with a pointer to the plugin log); one stamped before it belongs to an earlier start and is ignored. A receipt that scheduled nothing (`disabled`/`stopped`) is reported at once.
 +
 +- Settings > Plugins uses its existing `.config-detail` scroller for Paseo. Keep the Paseo panel in that detail area without a nested vertical scroller. Verify physical touch/wheel access to bottom controls, expanded catalogs and back to the heading with the mobile scroll regression against a deployed Settings > Plugins panel.
 +
@@ -2559,29 +2771,28 @@ index 0000000..1b34a38
 +} finally {await browser.close();}
 +assert.equal(results.length,cases.length);
 diff --git a/instrumentation-node.ts b/instrumentation-node.ts
-index 782f95a..11362fc 100644
+index 43d6baa..e8d7d7e 100644
 --- a/instrumentation-node.ts
 +++ b/instrumentation-node.ts
-@@ -1,8 +1,14 @@
- import { configureHttpDispatcher } from "@/lib/http-dispatcher";
- import { closeAllAgentEventStreams } from "@/lib/agent-event-stream";
-+import { restorePluginPackages } from "@/lib/plugin-lifecycle";
- 
- export function registerNodeInstrumentation(): void {
-   configureHttpDispatcher();
+@@ -17,6 +17,13 @@ export function registerNodeInstrumentation(): void {
+   // configured. Without it the built-in five minutes aborts a provider stream
+   // that stays quiet for longer, which a CLI session tolerates.
+   configureHttpDispatcherFromSettings();
 +  // Package startup is idempotent and runs in the background. It resumes the
-+  // existing setup dialogue, or creates one after first install/enable.
++  // existing setup dialogue, or creates one after first install/enable. The
++  // import is dynamic and unawaited, like the SDK preload below, so register()
++  // stays fast (#964); restorePluginPackages() reports its own failures.
 +  if (process.env.PI_PASEO_SKIP_STARTUP !== "1" && process.env.NEXT_PHASE !== "phase-production-build") {
-+    void restorePluginPackages();
++    void import("@/lib/plugin-lifecycle").then(({ restorePluginPackages }) => restorePluginPackages()).catch(() => {});
 +  }
  
    // In production Next 16 answers SIGINT/SIGTERM with server.close() and waits
    // for every connection to end, without a timeout. SSE streams only end when
 diff --git a/lib/api-types.ts b/lib/api-types.ts
-index 31c20be..d5a7775 100644
+index a0730c2..bd8420d 100644
 --- a/lib/api-types.ts
 +++ b/lib/api-types.ts
-@@ -874,6 +874,12 @@ export interface PluginsResponse {
+@@ -899,6 +899,12 @@ export interface PluginsResponse {
    totals: PluginResourceCounts;
    diagnostics: PluginDiagnostic[];
    projectResourcesLoaded: boolean;
@@ -2643,123 +2854,12 @@ index 0000000..5fba2c0
 +  if (!body || typeof body !== "object" || Array.isArray(body)) throw new RequestBodyError(400, "Invalid request");
 +  return body as Record<string, unknown>;
 +}
-diff --git a/lib/json-response.test.mjs b/lib/json-response.test.mjs
-index 85e1302..f46eb7a 100644
---- a/lib/json-response.test.mjs
-+++ b/lib/json-response.test.mjs
-@@ -8,33 +8,37 @@ const jiti = createJiti(import.meta.url, {
- });
- const { jsonResponse } = await jiti.import("./json-response.ts");
- 
--test("does not gzip a large JSON response when the client disables gzip", async () => {
-+test("returns a large JSON body uncompressed for Next's production server", async () => {
-   const response = jsonResponse(
--    new Request("http://localhost/test", { headers: { "Accept-Encoding": "gzip;q=0, br" } }),
-+    new Request("http://localhost/test", { headers: { "Accept-Encoding": "gzip" } }),
-     { value: "large payload ".repeat(200) },
-   );
- 
-   assert.equal(response.headers.get("Content-Encoding"), null);
--  assert.match(response.headers.get("Vary") ?? "", /(?:^|,\s*)Accept-Encoding(?:\s*,|$)/i);
-+  assert.equal(response.headers.get("Content-Length"), null);
-   assert.equal((await response.json()).value, "large payload ".repeat(200));
- });
- 
--test("does not gzip when the gzip quality value is invalid", async () => {
-+test("does not preserve stale compression headers when constructing a new JSON body", async () => {
-   const response = jsonResponse(
--    new Request("http://localhost/test", { headers: { "Accept-Encoding": "gzip;q=invalid, *;q=1" } }),
-+    new Request("http://localhost/test", { headers: { "Accept-Encoding": "gzip" } }),
-     { value: "large payload ".repeat(200) },
-+    { headers: { "Content-Encoding": "gzip", "Content-Length": "42" } },
-   );
- 
-   assert.equal(response.headers.get("Content-Encoding"), null);
-+  assert.equal(response.headers.get("Content-Length"), null);
-   assert.equal((await response.json()).value, "large payload ".repeat(200));
- });
- 
--test("leaves small JSON responses uncompressed", async () => {
-+test("leaves small JSON responses plain and preserves unrelated headers", async () => {
-   const response = jsonResponse(
-     new Request("http://localhost/test", { headers: { "Accept-Encoding": "gzip" } }),
-     { ok: true },
-+    { headers: { "Cache-Control": "no-store" } },
-   );
- 
-   assert.equal(response.headers.get("Content-Encoding"), null);
-+  assert.equal(response.headers.get("Cache-Control"), "no-store");
-   assert.deepEqual(await response.json(), { ok: true });
- });
-diff --git a/lib/json-response.ts b/lib/json-response.ts
-index fd6ccc0..caf8e75 100644
---- a/lib/json-response.ts
-+++ b/lib/json-response.ts
-@@ -1,56 +1,12 @@
--const MIN_GZIP_BYTES = 1024;
--
--function acceptedEncodingQuality(header: string, encoding: string): number {
--  let wildcardQuality: number | undefined;
--  for (const item of header.split(",")) {
--    const [rawName, ...rawParameters] = item.trim().split(";");
--    const name = rawName.trim().toLowerCase();
--    let quality = 1;
--    for (const rawParameter of rawParameters) {
--      const match = /^\s*q\s*=\s*(.*?)\s*$/i.exec(rawParameter);
--      if (!match) continue;
--      const value = match[1];
--      quality = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(value) ? Number(value) : 0;
--    }
--    if (name === encoding) return quality;
--    if (name === "*") wildcardQuality = quality;
--  }
--  return wildcardQuality ?? 0;
--}
--
--function appendVary(headers: Headers, value: string): void {
--  const current = headers.get("Vary");
--  if (!current) {
--    headers.set("Vary", value);
--    return;
--  }
--  if (!current.split(",").some((entry) => entry.trim().toLowerCase() === value.toLowerCase())) {
--    headers.set("Vary", `${current}, ${value}`);
--  }
--}
--
- export function jsonResponse(
-   request: Request,
-   data: unknown,
-   init: ResponseInit = {},
- ): Response {
-   const body = JSON.stringify(data);
--  const isLargeEnough = Buffer.byteLength(body) >= MIN_GZIP_BYTES;
-   const headers = new Headers(init.headers);
-   headers.set("Content-Type", "application/json; charset=utf-8");
--
--  if (isLargeEnough) {
--    appendVary(headers, "Accept-Encoding");
--  }
--
--  if (
--    isLargeEnough
--    && acceptedEncodingQuality(request.headers.get("Accept-Encoding") ?? "", "gzip") > 0
--  ) {
--    headers.set("Content-Encoding", "gzip");
--    const compressed = new Blob([body]).stream().pipeThrough(new CompressionStream("gzip"));
--    return new Response(compressed, { ...init, headers });
--  }
--
-+  headers.delete("Content-Encoding");
-+  headers.delete("Content-Length");
-   return new Response(body, { ...init, headers });
- }
 diff --git a/lib/paseo-name.test.mjs b/lib/paseo-name.test.mjs
 new file mode 100644
-index 0000000..235f4e6
+index 0000000..a68e34d
 --- /dev/null
 +++ b/lib/paseo-name.test.mjs
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,67 @@
 +import assert from "node:assert/strict";
 +import fs from "node:fs";
 +import os from "node:os";
@@ -2795,7 +2895,9 @@ index 0000000..235f4e6
 +    "./state.mjs": { RuntimeError, locations: () => loc, readState: () => state, updateState: (value) => (state = { ...state, ...value }), withRuntimeLock: async (fn) => fn(), processIdentity: () => "fixture", privateDirectory: (dir) => fs.mkdirSync(dir, { recursive: true }), atomicJson: writeRecord },
 +    "./process.mjs": { findExecutable: () => assert.fail("No installers may execute"), runProcess: async (_command, args) => { assert.ok(args.includes("--version"), "Only fixture version detection is allowed"); assert.equal(args[0], path.join(runtimeDir, "node_modules/@getpaseo/cli/bin/paseo")); return paseoVersion; } },
 +    "./runtime-layout.mjs": { ...runtimeLayout, runtimeReady: () => true, markRuntimeReady: () => {} },
-+    "./provider-launchers.mjs": { resolveProviderLaunchers: async () => ({}), configureProviders: () => ({}) },
++    // Agent Connect 0.1.29 / 0.1.32-antigravity.0 read PROVIDER_PACKAGES to decide whether a provider needs the full,
++    // installing detection; none of these fixture providers is missing, so no installer runs.
++    "./provider-launchers.mjs": { resolveProviderLaunchers: async () => ({}), configureProviders: () => ({}), PROVIDER_PACKAGES: Object.freeze({ claude: {}, codex: {}, pi: {} }) },
 +    "./onboarding.mjs": { readRecord, writeRecord },
 +    "./supervisor.mjs": {},
 +  };
@@ -3480,13 +3582,13 @@ index 0000000..4106d1d
 +}
 diff --git a/lib/paseo-ui.test.mjs b/lib/paseo-ui.test.mjs
 new file mode 100644
-index 0000000..417c6eb
+index 0000000..1729d7d
 --- /dev/null
 +++ b/lib/paseo-ui.test.mjs
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,100 @@
 +import assert from "node:assert/strict";
 +import test from "node:test";
-+import { PASEO_PROVIDERS, paseoDiagnosticChecks, paseoPublicStatus, readPaseoConfig, safePaseoPairUrl } from "./paseo-ui.ts";
++import { PASEO_PROVIDERS, paseoDiagnosticChecks, paseoErrorCode, paseoFailureText, paseoPublicStatus, readPaseoConfig, safePaseoPairUrl } from "./paseo-ui.ts";
 +
 +test("pairing opens only the official app and stays out of public status", () => {
 +  assert.equal(safePaseoPairUrl("https://app.paseo.sh/#offer=abc_DEF-123"), "https://app.paseo.sh/#offer=abc_DEF-123");
@@ -3556,12 +3658,40 @@ index 0000000..417c6eb
 +  const status = paseoPublicStatus({ providers: [{ provider: "antigravity", status: "ready", defaultModeId: "full-access", modes: [{ id: "default", label: "Default" }, { id: "full-access", label: "Full access" }] }] });
 +  assert.equal(status.providers[0].defaultModeId, "full-access");
 +});
++
++test("only the plugin's own error code and its time cross the boundary, and survive a second projection", () => {
++  const at = "2026-12-23T02:00:01.500Z";
++  // Agent Connect 0.1.32 reports errorCode itself; 0.1.31 and older only keep state.lastError.
++  for (const host of [{ phase: "error", state: { lastError: { code: "DAEMON_IDENTITY_UNSAFE", at, message: "/home/user/secret" } } },
++    { phase: "error", errorCode: "DAEMON_IDENTITY_UNSAFE", diagnosticCode: "DAEMON_IDENTITY_UNSAFE", state: { lastError: { code: "DAEMON_IDENTITY_UNSAFE", at } } }]) {
++    const projected = paseoPublicStatus(host);
++    assert.deepEqual(projected, { phase: "error", errorCode: "DAEMON_IDENTITY_UNSAFE", errorAt: at });
++    assert.deepEqual(paseoPublicStatus(projected), projected, "the browser projects the route's answer again");
++  }
++  // A Node or system code becomes the plugin's catch-all; anything that is not a code does not pass at all.
++  for (const code of ["ENOENT", "EACCES", "ERR_INVALID_ARG_TYPE", "SIGKILL"]) assert.equal(paseoPublicStatus({ state: { lastError: { code, at } } }).errorCode, "RUNTIME_FAILED", code);
++  for (const code of ["enoent", "Error: /home/user/.ssh/id_rsa", "A", `DAEMON_${"X".repeat(70)}`, 42, null]) assert.deepEqual(paseoPublicStatus({ state: { lastError: { code, at } } }), {}, String(code));
++  // diagnosticCode only explains an error phase; a bad time is dropped but the code stays.
++  assert.deepEqual(paseoPublicStatus({ phase: "running", diagnosticCode: "RESTART_REQUIRED" }), { phase: "running" });
++  assert.deepEqual(paseoPublicStatus({ phase: "error", diagnosticCode: "CONFIG_CORRUPT" }), { phase: "error", errorCode: "CONFIG_CORRUPT" });
++  assert.deepEqual(paseoPublicStatus({ errorCode: "PORT_UNAVAILABLE", errorAt: "yesterday" }), { errorCode: "PORT_UNAVAILABLE" });
++  assert.equal(paseoErrorCode("OMNIGENT_GATEWAY_TOKEN_MISSING"), "OMNIGENT_GATEWAY_TOKEN_MISSING");
++  assert.equal(paseoErrorCode("INVALID_CONNECTION_TARGET"), "INVALID_CONNECTION_TARGET");
++});
++
++test("start failure reasons are plain Traditional Chinese with the code; unknown codes stay visible", () => {
++  assert.equal(paseoFailureText("DAEMON_IDENTITY_UNSAFE"), "背景服務的身分檔（.pi-paseo-owner.json）權限太寬，常見於舊版留下的檔案；外掛為了安全不接手這個服務。請更新 Agent Connect 外掛，或把該檔權限改成只有本人可讀寫（600）。（代碼 DAEMON_IDENTITY_UNSAFE）");
++  assert.equal(paseoFailureText("PROVIDER_SOMETHING"), "AI 工具回報錯誤。（代碼 PROVIDER_SOMETHING）");
++  assert.equal(paseoFailureText("OMNIGENT_GATEWAY_DOWN"), "Omnigent 閘道設定有問題。（代碼 OMNIGENT_GATEWAY_DOWN）");
++  assert.equal(paseoFailureText("DAEMON_NEW_CODE"), "外掛回報錯誤（代碼 DAEMON_NEW_CODE），請查看外掛紀錄。");
++  for (const value of [undefined, "", "enoent", "<b>x</b>"]) assert.equal(paseoFailureText(value), "");
++});
 diff --git a/lib/paseo-ui.ts b/lib/paseo-ui.ts
 new file mode 100644
-index 0000000..1869d64
+index 0000000..7403360
 --- /dev/null
 +++ b/lib/paseo-ui.ts
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,232 @@
 +export const PASEO_PROVIDERS = [{ id: "claude", label: "Claude Code" }, { id: "codex", label: "Codex" }, { id: "pi", label: "Pi" }, { id: "antigravity", label: "Antigravity（Paseo 預設 Full access；請選 Default 才逐項請求許可）" }] as const;
 +
 +/** Fixed official apps; no caller-provided origins receive pairing material. */
@@ -3613,7 +3743,63 @@ index 0000000..1869d64
 +  providers?: PaseoProviderStatus[];
 +  configuration?: { name?: string; target?: ConnectionTarget; agentCollaboration?: boolean };
 +  selectedTarget?: ConnectionTarget; activeTarget?: ConnectionTarget; configurationPending?: boolean;
++  errorCode?: string; errorAt?: string;
 +};
++
++// Why the plugin's last start failed (state.lastError, or diagnosticCode while the phase is error). Only the plugin's
++// own codes pass: the listed ones and its code families. A Node or system code (ENOENT, EACCES, ERR_*, SIG*) becomes
++// RUNTIME_FAILED, the plugin's own catch-all; nothing but the code and its time leaves the server.
++const PASEO_ERROR_CODES = new Set(["RESTART_REQUIRED", "CONFIGURATION_PENDING", "VERSION_MISMATCH", "SERVICE_DISABLED", "PERMISSION_REQUIRED",
++  "WEB_UI_MISSING", "ROLLBACK", "OPERATION_FAILED", "INVALID_CONNECTION_TARGET"]);
++const PASEO_ERROR_FAMILIES = /^(?:DAEMON|PROVIDER|CONFIG|RUNTIME|STATE|LOCK|COMMAND|NPM|NODE|PORT|PS|PID_LOCK|SMART_TASKS|OMNIGENT_GATEWAY|TERMINAL|RELEASES?|UNSAFE|PAIRING|WORKSPACE)_[A-Z0-9_]+$/;
++export function paseoErrorCode(value: unknown): string | undefined {
++  if (typeof value !== "string" || !/^[A-Z][A-Z0-9_]{2,63}$/.test(value)) return undefined;
++  return PASEO_ERROR_CODES.has(value) || PASEO_ERROR_FAMILIES.test(value) ? value : "RUNTIME_FAILED";
++}
++const PASEO_FAILURE_REASONS: Record<string, string> = {
++  DAEMON_IDENTITY_UNSAFE: "背景服務的身分檔（.pi-paseo-owner.json）權限太寬，常見於舊版留下的檔案；外掛為了安全不接手這個服務。請更新 Agent Connect 外掛，或把該檔權限改成只有本人可讀寫（600）。",
++  DAEMON_IDENTITY_UNVERIFIABLE: "無法確認背景服務的身分，外掛為了安全不接手這個服務。請停止服務後再啟動一次。",
++  DAEMON_NOT_OWNED: "背景服務不是目前的使用者啟動的，外掛不會接手它。",
++  RUNTIME_NOT_OWNED: "服務的程式檔不屬於目前的使用者，外掛不會使用它。",
++  DAEMON_UNREACHABLE: "背景服務已啟動，但沒有回應。",
++  DAEMON_REQUEST_TIMEOUT: "背景服務回應逾時。",
++  DAEMON_STATE_CHANGED: "啟動途中，背景服務的狀態被其他操作改變了。",
++  DAEMON_TRANSITION_UNVERIFIED: "無法確認背景服務已完成切換。",
++  RESTART_REQUIRED: "服務需要重新啟動才能套用變更。",
++  CONFIGURATION_PENDING: "連線標的已變更，但尚未套用。",
++  CONFIG_CORRUPT: "Paseo 設定檔已損壞，外掛不會覆寫它。",
++  CONFIG_INVALID: "Paseo 設定檔內容無效，外掛不會覆寫它。",
++  CONFIG_INCOMPATIBLE: "Paseo 設定檔的版本不相容，外掛不會覆寫它。",
++  NODE_VERSION_UNSUPPORTED: "這台主機的 Node.js 版本不受支援。",
++  PORT_UNAVAILABLE: "背景服務需要的連接埠已被占用。",
++  NPM_UNAVAILABLE: "找不到 npm，無法準備服務需要的程式。",
++  PROVIDER_INSTALL_FAILED: "無法安裝 AI 工具需要的程式。",
++  PROVIDER_AUTH_REQUIRED: "AI 工具尚未登入，請先完成該工具的官方登入。",
++  PROVIDER_RATE_LIMITED: "AI 服務暫時限制請求次數，請稍後再試。",
++  PROVIDER_QUOTA_EXHAUSTED: "AI 帳號的額度已用完。",
++  PROVIDER_BILLING_REQUIRED: "AI 帳號需要先設定付款方式。",
++  PROVIDER_TIMEOUT: "AI 工具回應逾時。",
++  PROVIDER_LAUNCH_FAILED: "AI 工具無法啟動。",
++  PROVIDER_VERSION_MISMATCH: "AI 工具的版本與服務不相容。",
++  STATE_CORRUPT: "外掛的狀態檔已損壞。",
++  LOCK_BUSY: "另有服務操作正在處理。", RUNTIME_BUSY: "另有服務操作正在處理。", STATE_BUSY: "另有服務操作正在處理。",
++  UNSAFE_SYMLINK: "服務資料夾裡有不安全的連結，外掛為了安全而停止。",
++  UNSAFE_LOCK: "服務的鎖定檔不安全，外掛為了安全而停止。",
++  RELEASES_UNSAFE: "服務版本資料夾的權限不安全，外掛為了安全而停止。",
++  COMMAND_TIMEOUT: "啟動步驟逾時。",
++  COMMAND_UNAVAILABLE: "缺少啟動服務需要的指令。",
++  COMMAND_FAILED: "啟動服務的指令執行失敗。",
++  PS_UNAVAILABLE: "系統沒有可用的 ps 指令，無法確認背景服務。",
++  PS_INCOMPATIBLE: "系統的 ps 指令格式不相容，無法確認背景服務。",
++  RUNTIME_FAILED: "外掛回報了一般錯誤。",
++};
++/** A plain reason with its code, or "" for a value that is not a plugin code. An unlisted code is shown as it is. */
++export function paseoFailureText(code: unknown): string {
++  if (typeof code !== "string" || !/^[A-Z][A-Z0-9_]{2,63}$/.test(code)) return "";
++  const reason = PASEO_FAILURE_REASONS[code] || (code.startsWith("PROVIDER_") ? "AI 工具回報錯誤。"
++    : code.startsWith("OMNIGENT_GATEWAY_") ? "Omnigent 閘道設定有問題。" : "");
++  return reason ? `${reason}（代碼 ${code}）` : `外掛回報錯誤（代碼 ${code}），請查看外掛紀錄。`;
++}
 +
 +/** Only named public fields cross the UI boundary; state and pairing never do. */
 +export function paseoPublicStatus(input: unknown): PaseoPublicStatus {
@@ -3664,6 +3850,16 @@ index 0000000..1869d64
 +  if (isConnectionTarget(value.selectedTarget)) result.selectedTarget = value.selectedTarget;
 +  if (isConnectionTarget(value.activeTarget)) result.activeTarget = value.activeTarget;
 +  if (typeof value.configurationPending === "boolean") result.configurationPending = value.configurationPending;
++  // The raw host status carries state.lastError; this projection's own output carries errorCode/errorAt, so the
++  // browser can project the route's answer again without losing them.
++  const lastError = record(record(value.state).lastError);
++  const stateCode = paseoErrorCode(lastError.code), ownCode = paseoErrorCode(value.errorCode);
++  const errorCode = stateCode ?? ownCode ?? (value.phase === "error" ? paseoErrorCode(value.diagnosticCode) : undefined);
++  if (errorCode) {
++    result.errorCode = errorCode;
++    const at = stateCode ? timestamp(lastError.at) : ownCode ? timestamp(value.errorAt) : undefined;
++    if (at) result.errorAt = at;
++  }
 +  return result;
 +}
 +
@@ -3818,10 +4014,10 @@ index 0000000..9ab367a
 +  return serializeByKey(Symbol.for("pi-web:plugin-package-lifecycle"), "packages", task);
 +}
 diff --git a/lib/request-security.ts b/lib/request-security.ts
-index 5d0a938..ecfade8 100644
+index 2edbf4e..41a0f3f 100644
 --- a/lib/request-security.ts
 +++ b/lib/request-security.ts
-@@ -53,7 +53,9 @@ function configuredHostnamesFromEnvironment(): string[] {
+@@ -54,7 +54,9 @@ function configuredHostnamesFromEnvironment(): string[] {
  
  function canonicalOrigin(value: string): string | null {
    try {
@@ -3832,7 +4028,7 @@ index 5d0a938..ecfade8 100644
    } catch {
      return null;
    }
-@@ -133,7 +135,8 @@ export function isApiRequestOriginAllowed(request: Request): boolean {
+@@ -155,7 +157,8 @@ export function isApiRequestOriginAllowed(request: Request): boolean {
    const origin = request.headers.get("origin");
    const fetchSite = request.headers.get("sec-fetch-site");
    if (fetchSite === "cross-site") return false;
@@ -3843,94 +4039,24 @@ index 5d0a938..ecfade8 100644
    const requestOrigin = getRequestOrigin(request);
    if (requestOrigin !== null && canonicalOrigin(origin) === requestOrigin) return true;
 diff --git a/package-lock.json b/package-lock.json
-index f5926cf..799c1d5 100644
+index 7b24e27..53cf3de 100644
 --- a/package-lock.json
 +++ b/package-lock.json
-@@ -10,20 +10,21 @@
-       "hasInstallScript": true,
-       "license": "MIT",
-       "dependencies": {
--        "@earendil-works/pi-agent-core": "1.0.0",
--        "@earendil-works/pi-ai": "1.0.0",
--        "@earendil-works/pi-coding-agent": "1.0.0",
--        "@earendil-works/pi-tui": "1.0.0",
-+        "@earendil-works/pi-agent-core": "1.4.0",
-+        "@earendil-works/pi-ai": "1.4.0",
-+        "@earendil-works/pi-coding-agent": "1.4.0",
-+        "@earendil-works/pi-tui": "1.4.0",
-         "@xterm/addon-fit": "0.11.0",
-         "@xterm/xterm": "6.0.0",
--        "js-yaml": "^5.2.3",
--        "next": "16.3.6",
-+        "brace-expansion": "5.0.12",
-+        "js-yaml": "5.4.1",
-+        "next": "16.4.6",
+@@ -23,11 +23,11 @@
+         "js-yaml": "^5.2.3",
+         "next": "16.5.1",
          "node-pty": "1.2.0-beta.15",
+-        "parse5": "^7.3.0",
++        "parse5": "8.1.1",
          "proper-lockfile": "4.1.2",
-         "react": "^19.2.4",
-         "react-dom": "^19.2.4",
+         "react": "^19.3.1",
+         "react-dom": "^19.3.1",
 -        "semver": "7.8.5",
--        "undici": "8.11.0",
 +        "semver": "7.8.6",
-+        "undici": "8.12.3",
+         "typebox": "1.3.27",
+         "undici": "8.12.4",
          "web-push": "^3.6.7"
-       },
-       "bin": {
-@@ -42,7 +43,7 @@
-         "@types/web-push": "^3.6.4",
-         "ansi_up": "^6.0.6",
-         "eslint": "^9",
--        "eslint-config-next": "16.3.6",
-+        "eslint-config-next": "16.4.6",
-         "jiti": "^2.7.0",
-         "katex": "^0.16.47",
-         "mammoth": "^1.12.0",
-@@ -92,9 +93,9 @@
-       }
-     },
-     "node_modules/@anthropic-ai/sdk": {
--      "version": "0.124.0",
--      "resolved": "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-0.124.0.tgz",
--      "integrity": "sha512-cN5O8i9UVxHeOQAzj/XjshWXG8KiibJDw9OGpH2Z/eR3n/RBxdoLxDJOcfqAJWvjaMDFfHTBADU04hWRJVkDyA==",
-+      "version": "0.129.0",
-+      "resolved": "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-0.129.0.tgz",
-+      "integrity": "sha512-MH7LB20kNpGLUpPTe2OG5XvL/KhX8HUO9XyBaFjgFk6TLS4Xjt0VPIuMKywe7POKKPslX+QxSlVok9e+8kG5Nw==",
-       "license": "MIT",
-       "dependencies": {
-         "json-schema-to-ts": "^3.1.1",
-@@ -479,21 +480,21 @@
-       }
-     },
-     "node_modules/@babel/core": {
--      "version": "7.29.7",
--      "resolved": "https://registry.npmjs.org/@babel/core/-/core-7.29.7.tgz",
--      "integrity": "sha512-RgHBCvtjbOK2gXSNBNIkNoEc9qoVEtau3hj8gEqKQuL3HZAibKarWFEI3Lfm6EYKkLalOh8eSrj9b+ch9H/VBA==",
-+      "version": "7.29.13",
-+      "resolved": "https://registry.npmjs.org/@babel/core/-/core-7.29.13.tgz",
-+      "integrity": "sha512-j1nvOQCZYSgp7HLmisnCXFTpVvFODiijQ9QHkORfGKWH6YDtskTEeCJS7eV545GZ9UBzrq0e2xsOd5QQ5PjIqw==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
-         "@babel/code-frame": "^7.29.7",
--        "@babel/generator": "^7.29.7",
--        "@babel/helper-compilation-targets": "^7.29.7",
--        "@babel/helper-module-transforms": "^7.29.7",
--        "@babel/helpers": "^7.29.7",
--        "@babel/parser": "^7.29.7",
-+        "@babel/generator": "^7.29.13",
-+        "@babel/helper-compilation-targets": "^7.29.13",
-+        "@babel/helper-module-transforms": "^7.29.13",
-+        "@babel/helpers": "^7.29.13",
-+        "@babel/parser": "^7.29.13",
-         "@babel/template": "^7.29.7",
--        "@babel/traverse": "^7.29.7",
--        "@babel/types": "^7.29.7",
-+        "@babel/traverse": "^7.29.13",
-+        "@babel/types": "^7.29.11",
-         "@jridgewell/remapping": "^2.3.5",
-         "convert-source-map": "^2.0.0",
-         "debug": "^4.1.0",
-@@ -523,9 +524,9 @@
+@@ -530,9 +530,9 @@
        }
      },
      "node_modules/@babel/core/node_modules/semver": {
@@ -3943,40 +4069,7 @@ index f5926cf..799c1d5 100644
        "dev": true,
        "license": "ISC",
        "bin": {
-@@ -533,14 +534,14 @@
-       }
-     },
-     "node_modules/@babel/generator": {
--      "version": "7.29.8",
--      "resolved": "https://registry.npmjs.org/@babel/generator/-/generator-7.29.8.tgz",
--      "integrity": "sha512-gZbepsdh3WDtgZKWL+vTPh71LSBrm/Y4/QDZBVCcYfmeTEEuoOYwlSy+G1StfJg+/Zy550u/3TATbm7qDbbMtg==",
-+      "version": "7.29.15",
-+      "resolved": "https://registry.npmjs.org/@babel/generator/-/generator-7.29.15.tgz",
-+      "integrity": "sha512-gNWJUX0FlevflramOkaInywOMhU1lkln38gAC7TFZv2tsWbLYbN/2WZFGcq8zbX0Z55e4vGa27IB/NaeZoauWQ==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
--        "@babel/parser": "^7.29.8",
--        "@babel/types": "^7.29.8",
-+        "@babel/parser": "^7.29.15",
-+        "@babel/types": "^7.29.15",
-         "@jridgewell/gen-mapping": "^0.3.12",
-         "@jridgewell/trace-mapping": "^0.3.28",
-         "jsesc": "^3.0.2"
-@@ -550,9 +551,9 @@
-       }
-     },
-     "node_modules/@babel/helper-compilation-targets": {
--      "version": "7.29.7",
--      "resolved": "https://registry.npmjs.org/@babel/helper-compilation-targets/-/helper-compilation-targets-7.29.7.tgz",
--      "integrity": "sha512-wem6WaBj4NaVYVdNhLPPVacES6ZJ+KBBfSkTMD3YZxbP3rm3Di85tJU5ljaUNhaOynt+Aj0xruhYuzQBt8n71g==",
-+      "version": "7.29.13",
-+      "resolved": "https://registry.npmjs.org/@babel/helper-compilation-targets/-/helper-compilation-targets-7.29.13.tgz",
-+      "integrity": "sha512-8WxJ4/Vmes3ghacj8VOJy3NW8eyHiFY/4thU/LSBuBE470+igjR/j1ZTNn8fV5VdNrLx6iXUwig526UdOvfP0w==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
-@@ -567,9 +568,9 @@
+@@ -574,9 +574,9 @@
        }
      },
      "node_modules/@babel/helper-compilation-targets/node_modules/semver": {
@@ -3989,1772 +4082,474 @@ index f5926cf..799c1d5 100644
        "dev": true,
        "license": "ISC",
        "bin": {
-@@ -601,15 +602,15 @@
-       }
-     },
-     "node_modules/@babel/helper-module-transforms": {
--      "version": "7.29.7",
--      "resolved": "https://registry.npmjs.org/@babel/helper-module-transforms/-/helper-module-transforms-7.29.7.tgz",
--      "integrity": "sha512-UPUVSyXbOh627KiCIGQSgwWzGeBKLkaJ9PJEdrngIwMSzxLR4jS4+f1f1jb7VzBbg8nFLaYotvVPFCTqdrmTAg==",
-+      "version": "7.29.14",
-+      "resolved": "https://registry.npmjs.org/@babel/helper-module-transforms/-/helper-module-transforms-7.29.14.tgz",
-+      "integrity": "sha512-2XDvQVd9JESaOgGc4jT2/jquTAO7ppA5noTZQqH+MmZ89yjCzScLwtCPbWtkPZylL+TLWR49IwWmk+QkRR4GsA==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
-         "@babel/helper-module-imports": "^7.29.7",
-         "@babel/helper-validator-identifier": "^7.29.7",
--        "@babel/traverse": "^7.29.7"
-+        "@babel/traverse": "^7.29.14"
-       },
-       "engines": {
-         "node": ">=6.9.0"
-@@ -619,9 +620,9 @@
-       }
-     },
-     "node_modules/@babel/helper-string-parser": {
--      "version": "7.29.7",
--      "resolved": "https://registry.npmjs.org/@babel/helper-string-parser/-/helper-string-parser-7.29.7.tgz",
--      "integrity": "sha512-Pb5ijPrZ89GDH8223L4UP8i6QApWxs04RbPQJTeWDV0/keR2E36MeKnyr6LYmUUvqRRI+Iv87SuF1W6ErINzYw==",
-+      "version": "7.29.15",
-+      "resolved": "https://registry.npmjs.org/@babel/helper-string-parser/-/helper-string-parser-7.29.15.tgz",
-+      "integrity": "sha512-C2FuapQ2Kh1OnVHAoLi5rD3GBJ8COb9Q609T6HEpLqaBAo560PDP5OxBE5dCI/h951MBO/+bCUYU5SZ+8ZlV+w==",
-       "dev": true,
-       "license": "MIT",
-       "engines": {
-@@ -649,27 +650,27 @@
-       }
-     },
-     "node_modules/@babel/helpers": {
--      "version": "7.29.7",
--      "resolved": "https://registry.npmjs.org/@babel/helpers/-/helpers-7.29.7.tgz",
--      "integrity": "sha512-1k2lAGRMfHTcwuNYcCNUmaUffmQv8KWMfh2iJUUeRlwlwH4FdNG7mfPI10NPfLHJFThE4Tyr4mv7kTNZOiPuBg==",
-+      "version": "7.29.15",
-+      "resolved": "https://registry.npmjs.org/@babel/helpers/-/helpers-7.29.15.tgz",
-+      "integrity": "sha512-l+ezV2czw3t2d2ELq+3CwPL4WLKK5O8IywBXb9/gpmbCOVZFmRYJPmHVqSCv2k+8iKbE30Zf54siOoIZ52XOxA==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
-         "@babel/template": "^7.29.7",
--        "@babel/types": "^7.29.7"
-+        "@babel/types": "^7.29.15"
-       },
-       "engines": {
-         "node": ">=6.9.0"
-       }
-     },
-     "node_modules/@babel/parser": {
--      "version": "7.29.8",
--      "resolved": "https://registry.npmjs.org/@babel/parser/-/parser-7.29.8.tgz",
--      "integrity": "sha512-E8lTAYNB1KW+FH+VGJuZM1ioAx2E6oVlvQFRrf5P8ZZmsiJXYAD9vTFV7yyEURNzgh1dFqMZuO6tUwcARbqFCA==",
-+      "version": "7.29.15",
-+      "resolved": "https://registry.npmjs.org/@babel/parser/-/parser-7.29.15.tgz",
-+      "integrity": "sha512-RpKWyisHoP81twtSCgmE02iU0RnPcq1DN5bBEbpUePrjA9Q3wXhufnCJrrayPpoZieqFh3zyZQqwtSK0gGccRA==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
--        "@babel/types": "^7.29.8"
-+        "@babel/types": "^7.29.15"
-       },
-       "bin": {
-         "parser": "bin/babel-parser.js"
-@@ -703,18 +704,18 @@
-       }
-     },
-     "node_modules/@babel/traverse": {
--      "version": "7.29.8",
--      "resolved": "https://registry.npmjs.org/@babel/traverse/-/traverse-7.29.8.tgz",
--      "integrity": "sha512-I5z7H3bf/41ktsNVLtpN0wAa336HkqIHQ5BuPLEhTkt1jVSyZpeNKIzTgEWmlxjdg81R0IgUCcaE+Ok3NvrfZg==",
-+      "version": "7.29.15",
-+      "resolved": "https://registry.npmjs.org/@babel/traverse/-/traverse-7.29.15.tgz",
-+      "integrity": "sha512-ZfawBo2i8vvt+BTt37dWDKBPjUfm/H+bw+ltwsCRhW7gPtyNVwUXuNo54eO2Xo+P4VXpalPFfFISbBTRKC8SOQ==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
-         "@babel/code-frame": "^7.29.7",
--        "@babel/generator": "^7.29.8",
-+        "@babel/generator": "^7.29.15",
-         "@babel/helper-globals": "^7.29.7",
--        "@babel/parser": "^7.29.8",
-+        "@babel/parser": "^7.29.15",
-         "@babel/template": "^7.29.7",
--        "@babel/types": "^7.29.8",
-+        "@babel/types": "^7.29.15",
-         "debug": "^4.3.1"
-       },
-       "engines": {
-@@ -722,13 +723,13 @@
-       }
-     },
-     "node_modules/@babel/types": {
--      "version": "7.29.8",
--      "resolved": "https://registry.npmjs.org/@babel/types/-/types-7.29.8.tgz",
--      "integrity": "sha512-Vj1jF3cPfxg7OAfoI7QnVKLoILlm2JF9pnVHrX8qx7AHMiYWT+NDAA7jChlNgRS4WTLc/fD1lXLmPixluj+3Gg==",
-+      "version": "7.29.15",
-+      "resolved": "https://registry.npmjs.org/@babel/types/-/types-7.29.15.tgz",
-+      "integrity": "sha512-/XKpKDakL//LZ66bq1XsZOswuqeI5MZqPLDu18o3XdkU1fNJ7bdPtzgnc4ZNS+bBGHV0FJG8jjb8SwcC3nNVQQ==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
--        "@babel/helper-string-parser": "^7.29.7",
-+        "@babel/helper-string-parser": "^7.29.15",
-         "@babel/helper-validator-identifier": "^7.29.7"
-       },
-       "engines": {
-@@ -750,12 +751,12 @@
-       "license": "Apache-2.0"
-     },
-     "node_modules/@earendil-works/pi-agent-core": {
--      "version": "1.0.0",
--      "resolved": "https://registry.npmjs.org/@earendil-works/pi-agent-core/-/pi-agent-core-1.0.0.tgz",
--      "integrity": "sha512-bHFONjtEBDqiV+g1DmmtkSlfAaqHELr+XO+6I5Nah4gswwZrLJO4yZB/JjsnlI4AKWTayBLfgS6DCbeBBz9e2Q==",
-+      "version": "1.4.0",
-+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-agent-core/-/pi-agent-core-1.4.0.tgz",
-+      "integrity": "sha512-PoKY84SKUwnt7S5QBZaGUqfNO1kjP3KHpHUA9QpFTj4cOjaVWMYIcBPJ6FDRCdE8Zen9OSECQUd0uUfVgtSmgA==",
-       "license": "MIT",
-       "dependencies": {
--        "@earendil-works/pi-ai": "^1.0.0",
-+        "@earendil-works/pi-ai": "1.4.0",
-         "typebox": "1.3.27"
-       },
-       "engines": {
-@@ -763,14 +764,14 @@
-       }
-     },
-     "node_modules/@earendil-works/pi-ai": {
--      "version": "1.0.0",
--      "resolved": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.0.0.tgz",
--      "integrity": "sha512-3/W1vdDaVtpeMd23ElvJC12HLA5yS/BGqqcXF+0SK082dN7cbgNcCwguTBRBC258Ke8SzSvUW1B75iAf8w8IxA==",
-+      "version": "1.4.0",
-+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.4.0.tgz",
-+      "integrity": "sha512-hQM/C4+1w8rHYACzDDf+0vQMnEnpzIop1tptIERVgR3ZeT/hHSzBNG8PaWPgxWQjqSeKCyBZSyp8uTT6eKK1pQ==",
-       "license": "MIT",
-       "dependencies": {
--        "@anthropic-ai/sdk": "0.124.0",
-+        "@anthropic-ai/sdk": "0.129.0",
-         "@aws-sdk/client-bedrock-runtime": "3.1127.0",
--        "@earendil-works/pi-telemetry": "^1.0.0",
-+        "@earendil-works/pi-telemetry": "1.4.0",
-         "@google/genai": "2.21.0",
-         "@smithy/node-http-handler": "4.12.1",
-         "http-proxy-agent": "9.1.0",
-@@ -810,19 +811,18 @@
-       }
-     },
-     "node_modules/@earendil-works/pi-coding-agent": {
--      "version": "1.0.0",
--      "resolved": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.0.0.tgz",
--      "integrity": "sha512-/FtbxoSQU/mEv1QnichJjRjqteqaIaMWxmhB4G367+MwZfX7/DI5B9YAg5lqbN7nztFskBEtUSZ+FlmMBECtMw==",
--      "hasShrinkwrap": true,
-+      "version": "1.4.0",
-+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.4.0.tgz",
-+      "integrity": "sha512-Z41LpZ3yYHSC/UUps6Mr39UMFPwH8elhJBG9DY1P7kuzsE5qSK/6eMj2EHzO5evJRQWLbKSqUMw+4nCNtIyiQg==",
-       "license": "MIT",
-       "dependencies": {
--        "@earendil-works/chord": "^1.0.0",
--        "@earendil-works/pi-agent-core": "^1.0.0",
--        "@earendil-works/pi-ai": "^1.0.0",
--        "@earendil-works/pi-codemode": "^1.0.0",
--        "@earendil-works/pi-mcp": "^1.0.0",
--        "@earendil-works/pi-tui": "^1.0.0",
-+        "@earendil-works/pi-agent-core": "1.4.0",
-+        "@earendil-works/pi-ai": "1.4.0",
-+        "@earendil-works/pi-codemode": "1.4.0",
-+        "@earendil-works/pi-mcp": "1.4.0",
-+        "@earendil-works/pi-tui": "1.4.0",
-         "@silvia-odwyer/photon-node": "0.3.4",
-+        "brace-expansion": "5.0.12",
-         "chalk": "6.0.0",
-         "cross-spawn": "7.0.6",
-         "diff": "8.0.4",
-@@ -847,9 +847,9 @@
-       }
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/@anthropic-ai/sdk": {
--      "version": "0.124.0",
--      "resolved": "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-0.124.0.tgz",
--      "integrity": "sha512-cN5O8i9UVxHeOQAzj/XjshWXG8KiibJDw9OGpH2Z/eR3n/RBxdoLxDJOcfqAJWvjaMDFfHTBADU04hWRJVkDyA==",
-+      "version": "0.129.0",
-+      "resolved": "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-0.129.0.tgz",
-+      "integrity": "sha512-MH7LB20kNpGLUpPTe2OG5XvL/KhX8HUO9XyBaFjgFk6TLS4Xjt0VPIuMKywe7POKKPslX+QxSlVok9e+8kG5Nw==",
-       "license": "MIT",
-       "dependencies": {
-         "json-schema-to-ts": "^3.1.1",
-@@ -1217,23 +1217,13 @@
-         "node": ">=6.9.0"
-       }
-     },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/chord": {
--      "version": "1.0.0",
--      "resolved": "https://registry.npmjs.org/@earendil-works/chord/-/chord-1.0.0.tgz",
--      "license": "MIT",
--      "dependencies": {
--        "esbuild": "0.28.2"
--      },
--      "engines": {
--        "node": ">=22.19.0"
--      }
--    },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core": {
--      "version": "1.0.0",
--      "resolved": "https://registry.npmjs.org/@earendil-works/pi-agent-core/-/pi-agent-core-1.0.0.tgz",
-+      "version": "1.4.0",
-+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-agent-core/-/pi-agent-core-1.4.0.tgz",
-+      "integrity": "sha512-PoKY84SKUwnt7S5QBZaGUqfNO1kjP3KHpHUA9QpFTj4cOjaVWMYIcBPJ6FDRCdE8Zen9OSECQUd0uUfVgtSmgA==",
-       "license": "MIT",
-       "dependencies": {
--        "@earendil-works/pi-ai": "^1.0.0",
-+        "@earendil-works/pi-ai": "1.4.0",
-         "typebox": "1.3.27"
-       },
-       "engines": {
-@@ -1241,13 +1231,14 @@
-       }
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai": {
--      "version": "1.0.0",
--      "resolved": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.0.0.tgz",
-+      "version": "1.4.0",
-+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.4.0.tgz",
-+      "integrity": "sha512-hQM/C4+1w8rHYACzDDf+0vQMnEnpzIop1tptIERVgR3ZeT/hHSzBNG8PaWPgxWQjqSeKCyBZSyp8uTT6eKK1pQ==",
-       "license": "MIT",
-       "dependencies": {
--        "@anthropic-ai/sdk": "0.124.0",
-+        "@anthropic-ai/sdk": "0.129.0",
-         "@aws-sdk/client-bedrock-runtime": "3.1127.0",
--        "@earendil-works/pi-telemetry": "^1.0.0",
-+        "@earendil-works/pi-telemetry": "1.4.0",
-         "@google/genai": "2.21.0",
-         "@smithy/node-http-handler": "4.12.1",
-         "http-proxy-agent": "9.1.0",
-@@ -1324,8 +1315,9 @@
-       }
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-codemode": {
--      "version": "1.0.0",
--      "resolved": "https://registry.npmjs.org/@earendil-works/pi-codemode/-/pi-codemode-1.0.0.tgz",
-+      "version": "1.4.0",
-+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-codemode/-/pi-codemode-1.4.0.tgz",
-+      "integrity": "sha512-23CNAXpS9DuLzPMyYuvrXVVio46x4YhffCgCqaWmF7F5H8PooqjrQvX4ucF6M0BhUd+x2tV6r1J0dv8cCME4Cg==",
-       "license": "MIT",
-       "dependencies": {
-         "quickjs-wasi": "3.6.2"
-@@ -1335,8 +1327,9 @@
-       }
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-mcp": {
--      "version": "1.0.0",
--      "resolved": "https://registry.npmjs.org/@earendil-works/pi-mcp/-/pi-mcp-1.0.0.tgz",
-+      "version": "1.4.0",
-+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-mcp/-/pi-mcp-1.4.0.tgz",
-+      "integrity": "sha512-92aZmmGsUpHHknYuKXZHRINQfahntw5hU9If0I0ZM49GojOaFHpkl5/GF3/aatqpt7v7GjZbBfpfSygGKW+pnw==",
-       "license": "MIT",
-       "dependencies": {
-         "cross-spawn": "7.0.6"
-@@ -1346,441 +1339,28 @@
-       }
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-telemetry": {
--      "version": "1.0.0",
--      "resolved": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.0.0.tgz",
-+      "version": "1.4.0",
-+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.4.0.tgz",
-+      "integrity": "sha512-MLIfowwUYIY65jSjMX82paZOrX/NTvLk6D08h+3Jq42a99RzUOewzuCR0zOlPul3D6UBfddat76VT6LvsHEs1w==",
-       "license": "MIT",
-       "engines": {
-         "node": ">=22.19.0"
-       }
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-tui": {
--      "version": "1.0.0",
--      "resolved": "https://registry.npmjs.org/@earendil-works/pi-tui/-/pi-tui-1.0.0.tgz",
-+      "version": "1.4.0",
-+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-tui/-/pi-tui-1.4.0.tgz",
-+      "integrity": "sha512-4obPOjgOD7g4mGSlngIvxyujC1UPdmyI9zdVthbr8GufacFEX+Ce0+scPgHg++k2xj5+QjESM2d5TxvIuzCVmg==",
-       "license": "MIT",
-       "dependencies": {
-         "get-east-asian-width": "1.6.0",
--        "marked": "18.0.11"
-+        "marked": "18.0.11",
-+        "marked-cjk-friendly": "0.1.2"
-       },
-       "engines": {
-         "node": ">=22.19.0"
-       }
-     },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/aix-ppc64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/aix-ppc64/-/aix-ppc64-0.28.2.tgz",
--      "integrity": "sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==",
--      "cpu": [
--        "ppc64"
+@@ -1523,9 +1523,6 @@
+       "cpu": [
+         "arm"
+       ],
+-      "libc": [
+-        "glibc"
 -      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "aix"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/android-arm": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/android-arm/-/android-arm-0.28.2.tgz",
--      "integrity": "sha512-kXXoiPVVGQcnIYGOeaovwOURpniDBpSq4A03qkQ+BMQqtGG6HYap3xne9C1O1yo4TR3qxlCX5IqqmX6fFo2Lqg==",
--      "cpu": [
--        "arm"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "android"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/android-arm64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/android-arm64/-/android-arm64-0.28.2.tgz",
--      "integrity": "sha512-5YfKeeI8qWfBZIX+u2xZC3Zlb3Os/gLS2sbEKM+I4ZOcsWmHS2WLysCcQZDAFRslDUU5Oiq44gf6PYN1vGwG5A==",
--      "cpu": [
--        "arm64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "android"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/android-x64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/android-x64/-/android-x64-0.28.2.tgz",
--      "integrity": "sha512-O387ite7SzUyCcy3JQX4P4bLtEA7bLLkx+esve5JHnyYfNTxcVpXZo9jhdB0lTKN44gztELTdU7nS8Nr16Fs1Q==",
--      "cpu": [
--        "x64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "android"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/darwin-arm64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.28.2.tgz",
--      "integrity": "sha512-n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==",
--      "cpu": [
--        "arm64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "darwin"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/darwin-x64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/darwin-x64/-/darwin-x64-0.28.2.tgz",
--      "integrity": "sha512-uq6suIWYP37qzGddBKPw5QEQPi6HiLGsO7UmkpfyaYNQ3D+rN6w6WfwH+nuqcGXWvawGwxOEroO4YGnFh95azw==",
--      "cpu": [
--        "x64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "darwin"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/freebsd-arm64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/freebsd-arm64/-/freebsd-arm64-0.28.2.tgz",
--      "integrity": "sha512-n+I0BTSRIoy+d6RPKnEVwql5UwBJolytvY4mAOIEJorKlqgPII8ix6slVVrfZ5Tnj7glIZvloylbB/EJPMWEXw==",
--      "cpu": [
--        "arm64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "freebsd"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/freebsd-x64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/freebsd-x64/-/freebsd-x64-0.28.2.tgz",
--      "integrity": "sha512-78XJTJkvPs0kz2w61301PJjXl4g7q3JqiYMZ/M/yVI73EHBrCRTgkhu9oqG7vPqq+a/yadEW8aD+agKlk5xrmg==",
--      "cpu": [
--        "x64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "freebsd"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/linux-arm": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/linux-arm/-/linux-arm-0.28.2.tgz",
--      "integrity": "sha512-XlDnu2q5yoqems+xay6wSAcg9DDD7K9RLKZEBOMZm3ckNpJBvOX20tSfby8KfrrhINDyv9V2YVZKY/SpoGJI8w==",
--      "cpu": [
--        "arm"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "linux"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/linux-arm64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz",
--      "integrity": "sha512-pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==",
--      "cpu": [
--        "arm64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "linux"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/linux-ia32": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/linux-ia32/-/linux-ia32-0.28.2.tgz",
--      "integrity": "sha512-CYbnj78HsIeA+DhgUKgFCfvNsTHFhMMrinUrMZpDXJXKN8T3XViTZ/+wtHeVxEWY8ewSzTFN+nRmSwO2tZaLUQ==",
--      "cpu": [
--        "ia32"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "linux"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/linux-loong64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/linux-loong64/-/linux-loong64-0.28.2.tgz",
--      "integrity": "sha512-buwkd8nsph4R+ajRvw0qM5Hja/TXQow3ptzWO2EbG/cqcIkHloRrdlBtQlshyYGTNFvfkfJ5tpPLVkY4DtsPfQ==",
--      "cpu": [
--        "loong64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "linux"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/linux-mips64el": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/linux-mips64el/-/linux-mips64el-0.28.2.tgz",
--      "integrity": "sha512-ZVykbDyk7519VwiNb9Lcj9m8XM6v5V9uKPvrEMkkEedVewf+0itkhahp4HDpgERXhwLRpWFypsGbG/J8s0QjJA==",
--      "cpu": [
--        "mips64el"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "linux"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/linux-ppc64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/linux-ppc64/-/linux-ppc64-0.28.2.tgz",
--      "integrity": "sha512-CAXl+Dtd9UUuJd8pKKdwh6MLm3MUMiqMPmhZ3tTSXPqfyQ3vDl6R5hZdZ/kYojK4ofXtdfSv1tFq8XzWx3heNQ==",
--      "cpu": [
--        "ppc64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "linux"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/linux-riscv64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/linux-riscv64/-/linux-riscv64-0.28.2.tgz",
--      "integrity": "sha512-GeXCej4IQtU1B+QlDV8W/RRvbzI3O/Stss+/bCXv4lZls5WGRtu2a+3JkA3i4qIUlMXpcHebWpF8AkJhATowuA==",
--      "cpu": [
--        "riscv64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "linux"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/linux-s390x": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/linux-s390x/-/linux-s390x-0.28.2.tgz",
--      "integrity": "sha512-3H1weTYZPxt/WOhByszQZybS9w5lKzUn1FDMsgEChbHWQwHYQQRfBxgCcZvPhjHfKyJjIievvMmEUawJrdY9Dg==",
--      "cpu": [
--        "s390x"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "linux"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/linux-x64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz",
--      "integrity": "sha512-4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==",
--      "cpu": [
--        "x64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "linux"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/netbsd-arm64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/netbsd-arm64/-/netbsd-arm64-0.28.2.tgz",
--      "integrity": "sha512-sSATRjPeDBg3pdgHoQfoYBob11Kk1FGa9lui5RIHZCoCkJa9QKlvl3/vKz2usCmYYjs7ymJR/2Nnsqe+Hjt5nw==",
--      "cpu": [
--        "arm64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "netbsd"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/netbsd-x64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/netbsd-x64/-/netbsd-x64-0.28.2.tgz",
--      "integrity": "sha512-lqnzCV+mM0gIADaKihiCg6ifgfU2L3h5E33rNQBN1Y4MaVGnzryzmvvf7UHxprpQdE8hpqLolJ9Rl+SkIRDpyw==",
--      "cpu": [
--        "x64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "netbsd"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/openbsd-arm64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/openbsd-arm64/-/openbsd-arm64-0.28.2.tgz",
--      "integrity": "sha512-AL2qJILH7lNjrDmCQDvdxMfAUIv8KMNZOvrwAQ8i8//ntL9FflhOyMJ8OZSMBb8/AWXe3/5v5S20y3zCoZWKoQ==",
--      "cpu": [
--        "arm64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "openbsd"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/openbsd-x64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/openbsd-x64/-/openbsd-x64-0.28.2.tgz",
--      "integrity": "sha512-QtiuPytchRyC4rwUKhexJdQKvDuZ6hWloi3igqPQNUJCS1/v9EiO3UTOXR6A3FoMo4fnAKbWJdqaIwhOzh8qEw==",
--      "cpu": [
--        "x64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "openbsd"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/openharmony-arm64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/openharmony-arm64/-/openharmony-arm64-0.28.2.tgz",
--      "integrity": "sha512-WkhYDmpTjLvGlScA1rwjRUmhl4k8oXR3cIbtqWmELgU/dFeHHlEllxDvdWcNJV9rbzCexB5vz8gtNewWLgCT7Q==",
--      "cpu": [
--        "arm64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "openharmony"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/sunos-x64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/sunos-x64/-/sunos-x64-0.28.2.tgz",
--      "integrity": "sha512-GPMSkTOtMnv2U2F8gxe4Io6qmVs+YKyp832Etqqxr0hFngmXQ3rzwytelm3GIn7T4VviRUlf3sOgBOiTdvaf7g==",
--      "cpu": [
--        "x64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "sunos"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/win32-arm64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/win32-arm64/-/win32-arm64-0.28.2.tgz",
--      "integrity": "sha512-PIhhEkE9uPBleRBrQEJpUn7MBnibZzbGzYWPmY3x+YoVg/95zbjB4CxPPOQ8l5tYYM4mMaCthF8/1DIfBQQyWQ==",
--      "cpu": [
--        "arm64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "win32"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/win32-ia32": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/win32-ia32/-/win32-ia32-0.28.2.tgz",
--      "integrity": "sha512-YmJbfTlvU7Sdn9BB+4PRES4oB6pxgS37MAONj+hBr/cpXS1aBPKXxNnDbu+QCWPj0o9dgyxeq79g6c5P8KeuYA==",
--      "cpu": [
--        "ia32"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "win32"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/@esbuild/win32-x64": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/@esbuild/win32-x64/-/win32-x64-0.28.2.tgz",
--      "integrity": "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g==",
--      "cpu": [
--        "x64"
--      ],
--      "license": "MIT",
--      "optional": true,
--      "os": [
--        "win32"
--      ],
--      "engines": {
--        "node": ">=18"
--      }
--    },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/@google/genai": {
-       "version": "2.21.0",
-       "resolved": "https://registry.npmjs.org/@google/genai/-/genai-2.21.0.tgz",
-@@ -2018,9 +1598,9 @@
-       "license": "MIT"
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/brace-expansion": {
--      "version": "5.0.9",
--      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.0.9.tgz",
--      "integrity": "sha512-ScQ4IuvIEF1TMlP7Zt+vjJ//9zlPb2SDcxWxM3bk8s6t6GGdJ7KO1dCcTidOPJKePW30LE/2cT7wCyPho9/Wxg==",
-+      "version": "5.0.12",
-+      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.0.12.tgz",
-+      "integrity": "sha512-YovQ3rzhaLMIrDjNDMkNS01tea93qhEhG5xy8f6+R0l+dw3Ki+5sCoIoI942iuLZTHWogWktgwVDhU09iNEimQ==",
-       "license": "MIT",
-       "dependencies": {
-         "balanced-match": "^4.0.2"
-@@ -2048,9 +1628,9 @@
-       }
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/cross-spawn": {
--      "version": "7.0.6",
--      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",
--      "integrity": "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==",
-+      "version": "7.1.2",
-+      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
-+      "integrity": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",
-       "license": "MIT",
-       "dependencies": {
-         "path-key": "^3.1.0",
-@@ -2105,47 +1685,6 @@
-         "safe-buffer": "^5.0.1"
-       }
-     },
--    "node_modules/@earendil-works/pi-coding-agent/node_modules/esbuild": {
--      "version": "0.28.2",
--      "resolved": "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz",
--      "integrity": "sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==",
--      "hasInstallScript": true,
--      "license": "MIT",
--      "bin": {
--        "esbuild": "bin/esbuild"
--      },
--      "engines": {
--        "node": ">=18"
--      },
--      "optionalDependencies": {
--        "@esbuild/aix-ppc64": "0.28.2",
--        "@esbuild/android-arm": "0.28.2",
--        "@esbuild/android-arm64": "0.28.2",
--        "@esbuild/android-x64": "0.28.2",
--        "@esbuild/darwin-arm64": "0.28.2",
--        "@esbuild/darwin-x64": "0.28.2",
--        "@esbuild/freebsd-arm64": "0.28.2",
--        "@esbuild/freebsd-x64": "0.28.2",
--        "@esbuild/linux-arm": "0.28.2",
--        "@esbuild/linux-arm64": "0.28.2",
--        "@esbuild/linux-ia32": "0.28.2",
--        "@esbuild/linux-loong64": "0.28.2",
--        "@esbuild/linux-mips64el": "0.28.2",
--        "@esbuild/linux-ppc64": "0.28.2",
--        "@esbuild/linux-riscv64": "0.28.2",
--        "@esbuild/linux-s390x": "0.28.2",
--        "@esbuild/linux-x64": "0.28.2",
--        "@esbuild/netbsd-arm64": "0.28.2",
--        "@esbuild/netbsd-x64": "0.28.2",
--        "@esbuild/openbsd-arm64": "0.28.2",
--        "@esbuild/openbsd-x64": "0.28.2",
--        "@esbuild/openharmony-arm64": "0.28.2",
--        "@esbuild/sunos-x64": "0.28.2",
--        "@esbuild/win32-arm64": "0.28.2",
--        "@esbuild/win32-ia32": "0.28.2",
--        "@esbuild/win32-x64": "0.28.2"
--      }
--    },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/extend": {
-       "version": "3.0.2",
-       "resolved": "https://registry.npmjs.org/extend/-/extend-3.0.2.tgz",
-@@ -2426,15 +1965,16 @@
-       }
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/minimatch": {
--      "version": "10.2.6",
--      "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-10.2.6.tgz",
--      "integrity": "sha512-vpLQEs+VLCr1nU0BXS07maYoFwlDAH0gngQuuttxIwutDFEMHq2blX+8vpgxDdK3J1PwjCJiep77OitTZ4Ll1A==",
-+      "version": "11.0.10",
-+      "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz",
-+      "integrity": "sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==",
-       "license": "BlueOak-1.0.0",
-       "dependencies": {
--        "brace-expansion": "^5.0.8"
-+        "@isaacs/nonrecursive-glob-match": "^1.1.0",
-+        "brace-expansion": "^5.0.12"
-       },
-       "engines": {
--        "node": "18 || 20 || >=22"
-+        "node": "20 || >=22"
-       },
-       "funding": {
-         "url": "https://github.com/sponsors/isaacs"
-@@ -2614,9 +2154,9 @@
-       "license": "MIT"
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/semver": {
--      "version": "7.8.5",
--      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.5.tgz",
--      "integrity": "sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==",
-+      "version": "7.8.6",
-+      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
-+      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
-       "license": "ISC",
-       "bin": {
-         "semver": "bin/semver.js"
-@@ -2681,9 +2221,9 @@
-       "license": "MIT"
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/undici": {
--      "version": "8.10.2",
--      "resolved": "https://registry.npmjs.org/undici/-/undici-8.10.2.tgz",
--      "integrity": "sha512-/y4/bH9YNU5hi9NIrpOuvGXFcxrj3CMrV+/AYpowAYTpHn8gX/XPFjNy766FPoYY0miQhdW977JFWKGNhBdwyQ==",
-+      "version": "8.12.3",
-+      "resolved": "https://registry.npmjs.org/undici/-/undici-8.12.3.tgz",
-+      "integrity": "sha512-+fdndUTwBP86cVjihTp21hZHo7d6oj1c/47XPA3lL8mM0XHs+C4EkcjmgRsFnFk2f/UONGDy9ItBItmXsLOQHw==",
-       "license": "MIT",
-       "engines": {
-         "node": ">=22.19.0"
-@@ -2720,9 +2260,9 @@
-       }
-     },
-     "node_modules/@earendil-works/pi-coding-agent/node_modules/ws": {
--      "version": "8.21.0",
--      "resolved": "https://registry.npmjs.org/ws/-/ws-8.21.0.tgz",
--      "integrity": "sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==",
-+      "version": "8.23.1",
-+      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.1.tgz",
-+      "integrity": "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==",
-       "license": "MIT",
-       "engines": {
-         "node": ">=10.0.0"
-@@ -2756,22 +2296,23 @@
-       }
-     },
-     "node_modules/@earendil-works/pi-telemetry": {
--      "version": "1.0.0",
--      "resolved": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.0.0.tgz",
--      "integrity": "sha512-WjNBj5TYIiPZFQEz2WlULcDwPLaKwIlmsKjVeYM+LJSbnSp38kWsHUJysIDGnu23IcLbKoPtywsvYfUJCeZePA==",
-+      "version": "1.4.0",
-+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.4.0.tgz",
-+      "integrity": "sha512-MLIfowwUYIY65jSjMX82paZOrX/NTvLk6D08h+3Jq42a99RzUOewzuCR0zOlPul3D6UBfddat76VT6LvsHEs1w==",
-       "license": "MIT",
-       "engines": {
-         "node": ">=22.19.0"
-       }
-     },
-     "node_modules/@earendil-works/pi-tui": {
--      "version": "1.0.0",
--      "resolved": "https://registry.npmjs.org/@earendil-works/pi-tui/-/pi-tui-1.0.0.tgz",
--      "integrity": "sha512-JsT7kXnpZA2YOtQu6RyriyxEO0eJIzPyfiH09bH+OLN5+s18HYkwaUD/tBkjhnSfMu6/50CQPRYJagzSP6HdPw==",
-+      "version": "1.4.0",
-+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-tui/-/pi-tui-1.4.0.tgz",
-+      "integrity": "sha512-4obPOjgOD7g4mGSlngIvxyujC1UPdmyI9zdVthbr8GufacFEX+Ce0+scPgHg++k2xj5+QjESM2d5TxvIuzCVmg==",
-       "license": "MIT",
-       "dependencies": {
-         "get-east-asian-width": "1.6.0",
--        "marked": "18.0.11"
-+        "marked": "18.0.11",
-+        "marked-cjk-friendly": "0.1.2"
-       },
-       "engines": {
-         "node": ">=22.19.0"
-@@ -2875,9 +2416,9 @@
-       "license": "MIT"
-     },
-     "node_modules/@eslint/config-array/node_modules/brace-expansion": {
--      "version": "1.1.18",
--      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-1.1.18.tgz",
--      "integrity": "sha512-Edep/X9fGqVNmzKBVsDYIOtD+z1tuezV70LBjdCst9Tqu76lsnvRiZ6oTic1n+/BIwX6QDGAO94PN4N2SADvtw==",
-+      "version": "1.1.21",
-+      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-1.1.21.tgz",
-+      "integrity": "sha512-9zeA+KLZNNzglF2TPKRQEDyx6Yby7daAkuy8MiPzpXPsYDWi/DRM8jmwUDxokQjYqBpv5DgPiwD4h4ZZSy1Ujw==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
-@@ -2973,9 +2514,9 @@
-       "license": "MIT"
-     },
-     "node_modules/@eslint/eslintrc/node_modules/brace-expansion": {
--      "version": "1.1.18",
--      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-1.1.18.tgz",
--      "integrity": "sha512-Edep/X9fGqVNmzKBVsDYIOtD+z1tuezV70LBjdCst9Tqu76lsnvRiZ6oTic1n+/BIwX6QDGAO94PN4N2SADvtw==",
-+      "version": "1.1.21",
-+      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-1.1.21.tgz",
-+      "integrity": "sha512-9zeA+KLZNNzglF2TPKRQEDyx6Yby7daAkuy8MiPzpXPsYDWi/DRM8jmwUDxokQjYqBpv5DgPiwD4h4ZZSy1Ujw==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
-@@ -3196,9 +2737,9 @@
-       }
-     },
-     "node_modules/@img/sharp-darwin-arm64": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-darwin-arm64/-/sharp-darwin-arm64-0.35.4.tgz",
--      "integrity": "sha512-Uhfl4V4lhP2nbUVF9+hyH1+luj86f1gUFeo8ALYxFoULoU+G87D43BfeMP8XHsk9boxAnCY/bf2EHwhA7MuGsA==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-darwin-arm64/-/sharp-darwin-arm64-0.35.5.tgz",
-+      "integrity": "sha512-QRUlFQ0WxvdWyqqG/WtI3iupfD5rBzmCHXSdPsY91sAtVtTo7Q4cb6zOccZ3gqEqkr0f1As1ehLqmEpDsRf+lg==",
+       "license": "LGPL-3.0-or-later",
+       "optional": true,
+       "os": [
+@@ -1542,9 +1539,6 @@
        "cpu": [
          "arm64"
        ],
-@@ -3214,13 +2755,13 @@
-         "url": "https://opencollective.com/libvips"
-       },
-       "optionalDependencies": {
--        "@img/sharp-libvips-darwin-arm64": "1.3.3"
-+        "@img/sharp-libvips-darwin-arm64": "1.3.4"
-       }
-     },
-     "node_modules/@img/sharp-darwin-x64": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-darwin-x64/-/sharp-darwin-x64-0.35.4.tgz",
--      "integrity": "sha512-hWniXY3bG5qKpkKrAwPe4y+VTPmf086YQAnkxWh7uA1YrlRouWGa0M0Mxj3ZjnXFkv7/TD1bTy9lGUK26vRvWw==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-darwin-x64/-/sharp-darwin-x64-0.35.5.tgz",
-+      "integrity": "sha512-+BR255RhDlpygUpOc/Jdt1nT6DQ3XG/ERo5wbcdOf5Q320dKtPCKPLR1LJs9VGXRaMa8l1uUa0tkCNOXiAxZUw==",
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "LGPL-3.0-or-later",
+       "optional": true,
+       "os": [
+@@ -1561,9 +1555,6 @@
+       "cpu": [
+         "ppc64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "LGPL-3.0-or-later",
+       "optional": true,
+       "os": [
+@@ -1580,9 +1571,6 @@
+       "cpu": [
+         "riscv64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "LGPL-3.0-or-later",
+       "optional": true,
+       "os": [
+@@ -1599,9 +1587,6 @@
+       "cpu": [
+         "s390x"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "LGPL-3.0-or-later",
+       "optional": true,
+       "os": [
+@@ -1618,9 +1603,6 @@
        "cpu": [
          "x64"
        ],
-@@ -3236,20 +2777,20 @@
-         "url": "https://opencollective.com/libvips"
-       },
-       "optionalDependencies": {
--        "@img/sharp-libvips-darwin-x64": "1.3.3"
-+        "@img/sharp-libvips-darwin-x64": "1.3.4"
-       }
-     },
-     "node_modules/@img/sharp-freebsd-wasm32": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-freebsd-wasm32/-/sharp-freebsd-wasm32-0.35.4.tgz",
--      "integrity": "sha512-lIsKw/BU+kjB4eZjxrYrZmwOJYi3Ajrv66iAlBmUPyKc3HpnloevB1g3wxGD9P/5BbQ1brBGl65VRRrCvQDEqA==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-freebsd-wasm32/-/sharp-freebsd-wasm32-0.35.5.tgz",
-+      "integrity": "sha512-Y/z91nEZ4uIBX5X3nfTovjU9lHNKFYbL2lpHCLVNmXQK03VIZvXBBt0KxbPGp2SdGSF+2mQU4e+hQaWOt86iAw==",
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "LGPL-3.0-or-later",
+       "optional": true,
+       "os": [
+@@ -1637,9 +1619,6 @@
+       "cpu": [
+         "arm64"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "LGPL-3.0-or-later",
+       "optional": true,
+       "os": [
+@@ -1656,9 +1635,6 @@
+       "cpu": [
+         "x64"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "LGPL-3.0-or-later",
+       "optional": true,
+       "os": [
+@@ -1675,9 +1651,6 @@
+       "cpu": [
+         "arm"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
        "license": "Apache-2.0",
        "optional": true,
        "os": [
-         "freebsd"
-       ],
-       "dependencies": {
--        "@img/sharp-wasm32": "0.35.4"
-+        "@img/sharp-wasm32": "0.35.5"
-       },
-       "engines": {
-         "node": ">=20.9.0"
-@@ -3259,9 +2800,9 @@
-       }
-     },
-     "node_modules/@img/sharp-libvips-darwin-arm64": {
--      "version": "1.3.3",
--      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.3.tgz",
--      "integrity": "sha512-suTBPTDGrI9WodccaDdwZItTSaBYASlBk1NSfElSHrUfzu3szG6lvIF58+WiFvnfzuK8ZBFS5zE00PxqxnRiPg==",
-+      "version": "1.3.4",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.4.tgz",
-+      "integrity": "sha512-5R89nBYiRdUlSWJxPhO+GVtaXzXSxKnRu/xqMn3KTA3L9EB9Oy/P+Nn2f2vlhPuUdy/Zusb2DarbyTpGCfEDuw==",
+@@ -1700,9 +1673,6 @@
        "cpu": [
          "arm64"
        ],
-@@ -3275,9 +2816,9 @@
-       }
-     },
-     "node_modules/@img/sharp-libvips-darwin-x64": {
--      "version": "1.3.3",
--      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.3.tgz",
--      "integrity": "sha512-FVJZ5mITMobmXIz/hPDTw0EintTW5H3WfrxwLqEqjiIihlu+hVRyGrFQ60xl0Lxn7Bt3zdpevPaQi0HEzqz9fw==",
-+      "version": "1.3.4",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.4.tgz",
-+      "integrity": "sha512-iR2OKH80yi0U+dUplyh3/xdpFvps6YkCwsXenIJxqxR1v9o+xtKTGbS9H7cps+2Vxjc8B1j96p75NmTGjIhtpQ==",
-       "cpu": [
-         "x64"
-       ],
-@@ -3291,9 +2832,9 @@
-       }
-     },
-     "node_modules/@img/sharp-libvips-linux-arm": {
--      "version": "1.3.3",
--      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm/-/sharp-libvips-linux-arm-1.3.3.tgz",
--      "integrity": "sha512-3rbU4vqXXc3hY/OiXdl52xZvT0F1yEngWfvqudtPJg/KkyiaQw2DRsFrNzpmLvfavbwOq3qXn36GP8obHRULQA==",
-+      "version": "1.3.4",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm/-/sharp-libvips-linux-arm-1.3.4.tgz",
-+      "integrity": "sha512-LmRtTsOHuvM2+wlO2Db37dx5MiZhB0FvSunciw48YjdOkZz9KAiRbm8ujeMOA1INqmei5NapFxYEK1D1ZSidmw==",
-       "cpu": [
-         "arm"
-       ],
-@@ -3307,9 +2848,9 @@
-       }
-     },
-     "node_modules/@img/sharp-libvips-linux-arm64": {
--      "version": "1.3.3",
--      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm64/-/sharp-libvips-linux-arm64-1.3.3.tgz",
--      "integrity": "sha512-0DaL0A6Xu6sQSQFwe4iVCrKWU2cCTItnRsYsCdxAMm9NF6twAA9BKnoqy4hqz4+azQ0JHuA26qiUKsf1XJ/v5A==",
-+      "version": "1.3.4",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm64/-/sharp-libvips-linux-arm64-1.3.4.tgz",
-+      "integrity": "sha512-Y3dgX/6lE2QhQb+Gxy0WZxfg9MEm/JBjamZpS2IklP7xIQoKN4hzAm7KcMVGtaVDt3neE9OKBC7vAfonA/Lr1A==",
-       "cpu": [
-         "arm64"
-       ],
-@@ -3323,9 +2864,9 @@
-       }
-     },
-     "node_modules/@img/sharp-libvips-linux-ppc64": {
--      "version": "1.3.3",
--      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-ppc64/-/sharp-libvips-linux-ppc64-1.3.3.tgz",
--      "integrity": "sha512-cdn1OvUBwsXhbC0zSzJnNzf5MZ/mTrobawDvNXBTxe8VtqKAm0sRuEY2Evzovb/w9JMk4TvRxqt1mekSuJz64w==",
-+      "version": "1.3.4",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-ppc64/-/sharp-libvips-linux-ppc64-1.3.4.tgz",
-+      "integrity": "sha512-Le6boB8Tai0Nis+gIxIpKx68UDVVIqdR8Tin5Yf1z2LJJQLDJvCDRqRu+jC2qCoD+eIomonmOwB4smBRxfVpYQ==",
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "Apache-2.0",
+       "optional": true,
+       "os": [
+@@ -1725,9 +1695,6 @@
        "cpu": [
          "ppc64"
        ],
-@@ -3339,9 +2880,9 @@
-       }
-     },
-     "node_modules/@img/sharp-libvips-linux-riscv64": {
--      "version": "1.3.3",
--      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-riscv64/-/sharp-libvips-linux-riscv64-1.3.3.tgz",
--      "integrity": "sha512-HjPVx7yKz+0lqdhDlTw1tt90wamBoxhiXpvl1XZpJLiHH4RCJ5yDTqH+VlYPv2fwFs89JFw4c1IexYOcQUi4IQ==",
-+      "version": "1.3.4",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-riscv64/-/sharp-libvips-linux-riscv64-1.3.4.tgz",
-+      "integrity": "sha512-aHkkIEHPRdQEegJN20MLmGtxYD9R2wQr3Cwpddnu5+YKMt6Uzax7S9h5gpZTo8wyrGuZSlfQ63OevL5mTyOC7Q==",
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "Apache-2.0",
+       "optional": true,
+       "os": [
+@@ -1750,9 +1717,6 @@
        "cpu": [
          "riscv64"
        ],
-@@ -3355,9 +2896,9 @@
-       }
-     },
-     "node_modules/@img/sharp-libvips-linux-s390x": {
--      "version": "1.3.3",
--      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-s390x/-/sharp-libvips-linux-s390x-1.3.3.tgz",
--      "integrity": "sha512-neWLh+3yCNThxnfy3c4BbVBeGgt9aftno+XbT56iK28RgeDs3UOFWviLWlUu0bArYVYJaFDK+RRohbicUNCm8Q==",
-+      "version": "1.3.4",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-s390x/-/sharp-libvips-linux-s390x-1.3.4.tgz",
-+      "integrity": "sha512-ra/mB6MikESDUO7Yg+Mi95bFBb9GsObURuhnOv3OqknjGe9sZrG8tCe9q0xSIGrtLgvgw0gKnFWcK4blSgQOuQ==",
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "Apache-2.0",
+       "optional": true,
+       "os": [
+@@ -1775,9 +1739,6 @@
        "cpu": [
          "s390x"
        ],
-@@ -3371,9 +2912,9 @@
-       }
-     },
-     "node_modules/@img/sharp-libvips-linux-x64": {
--      "version": "1.3.3",
--      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.3.tgz",
--      "integrity": "sha512-4vKmvAst9nrowcqquKFAyZJUDolUaIp8uRiN0mWFguJ1IplC9/pitXtlnnlU4aa/eJw3J7i67V+pwUL+wZGdsA==",
-+      "version": "1.3.4",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.4.tgz",
-+      "integrity": "sha512-GJ//SSXbnwSDes02umB3nDJLFcQzw8a18V8fyhqr6tV515tOEMdImjjxj1AoafMRz56F3PHgftnj1QEKSU1zkw==",
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "Apache-2.0",
+       "optional": true,
+       "os": [
+@@ -1800,9 +1761,6 @@
        "cpu": [
          "x64"
        ],
-@@ -3387,9 +2928,9 @@
-       }
-     },
-     "node_modules/@img/sharp-libvips-linuxmusl-arm64": {
--      "version": "1.3.3",
--      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-arm64/-/sharp-libvips-linuxmusl-arm64-1.3.3.tgz",
--      "integrity": "sha512-Y9kQaLMuNoB0bPYOOdcZMaseNrFpPodIWWMrx+CZyydf2xn68j9WYc6sWWRrDwNkzCQjKYfc68L7jKjGlHMibw==",
-+      "version": "1.3.4",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-arm64/-/sharp-libvips-linuxmusl-arm64-1.3.4.tgz",
-+      "integrity": "sha512-hvulFwtjUcagsis6BBxHwGFwWoNZjgYmULGVrZcyfNbjA8hKILbRxGg15/7w5HDyXHXUos/j6baAWqnCyQ2DWA==",
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "Apache-2.0",
+       "optional": true,
+       "os": [
+@@ -1825,9 +1783,6 @@
        "cpu": [
          "arm64"
        ],
-@@ -3403,9 +2944,9 @@
-       }
-     },
-     "node_modules/@img/sharp-libvips-linuxmusl-x64": {
--      "version": "1.3.3",
--      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-x64/-/sharp-libvips-linuxmusl-x64-1.3.3.tgz",
--      "integrity": "sha512-fj8Mv0HHfD1Rr+4I68+3agJynxDWtBFgicTbSOb9Bke6pIwzGcJ+RX/yHjmiEGFMCavY/dxvem7MyNaJF+wDiw==",
-+      "version": "1.3.4",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-x64/-/sharp-libvips-linuxmusl-x64-1.3.4.tgz",
-+      "integrity": "sha512-6zXKeE/p39I1AmA3cJG35eyBGNqNddLnUXjhwBnsGjFPWqf5VKkDBEqaEkPDoTEtkxwi2vv8Tcr2mDyP4So7Fg==",
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "Apache-2.0",
+       "optional": true,
+       "os": [
+@@ -1850,9 +1805,6 @@
        "cpu": [
          "x64"
        ],
-@@ -3419,9 +2960,9 @@
-       }
-     },
-     "node_modules/@img/sharp-linux-arm": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-linux-arm/-/sharp-linux-arm-0.35.4.tgz",
--      "integrity": "sha512-7OAS8gI0EReKGVN2HssHlM6umJgxF5VI3xN0p9FA91p/YO+ou5hiNghLdZ5BEHztwaaK5+bLKRf8x/o2L2nk9A==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-linux-arm/-/sharp-linux-arm-0.35.5.tgz",
-+      "integrity": "sha512-LEaXK2WdXVK5ykcw0buWyPMsmLLL2vpHLD6yrNSW+JGEL3BZPA4tpKN6iaMc4AxTTAoaX/sU1rOL51lcIz48ZQ==",
-       "cpu": [
-         "arm"
-       ],
-@@ -3437,13 +2978,13 @@
-         "url": "https://opencollective.com/libvips"
-       },
-       "optionalDependencies": {
--        "@img/sharp-libvips-linux-arm": "1.3.3"
-+        "@img/sharp-libvips-linux-arm": "1.3.4"
-       }
-     },
-     "node_modules/@img/sharp-linux-arm64": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-linux-arm64/-/sharp-linux-arm64-0.35.4.tgz",
--      "integrity": "sha512-De4jpEnAU8Hd5oT0j1G3uL4ZvTuipVMn7YC6vPaJhy6/7EwEae0SVAoBrUMYQbkLGDm85taVWwuPc1a44LTzCQ==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-linux-arm64/-/sharp-linux-arm64-0.35.5.tgz",
-+      "integrity": "sha512-LYVx5JTsOM2CBzmxreh+nl64/3H6Xb09iSLknqH47z2T2DFFxDeFLP5y4dJwe6H7uGQlHPyEEtIqyo3DYsRwdQ==",
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "Apache-2.0",
+       "optional": true,
+       "os": [
+@@ -2129,9 +2081,6 @@
        "cpu": [
          "arm64"
        ],
-@@ -3459,13 +3000,13 @@
-         "url": "https://opencollective.com/libvips"
-       },
-       "optionalDependencies": {
--        "@img/sharp-libvips-linux-arm64": "1.3.3"
-+        "@img/sharp-libvips-linux-arm64": "1.3.4"
-       }
-     },
-     "node_modules/@img/sharp-linux-ppc64": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-linux-ppc64/-/sharp-linux-ppc64-0.35.4.tgz",
--      "integrity": "sha512-2oYZJeIl4kCcMGk4ouZVjnkCtFrpQFlNEtJ6GbxzhHQchwH0NH/qEb9ykmOl29dqwMq+JhFdZn+1ak2FKhI9fQ==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-linux-ppc64/-/sharp-linux-ppc64-0.35.5.tgz",
-+      "integrity": "sha512-QVxAAq8evVRI9ia2vqgwrmWucn5Dfv+JdWzj75pD8omHLPSP7f8p20O8jxzjCcuCEQEOtYOZUmX1hkiZ0kdevA==",
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -2145,9 +2094,6 @@
        "cpu": [
-         "ppc64"
+         "arm64"
        ],
-@@ -3481,13 +3022,13 @@
-         "url": "https://opencollective.com/libvips"
-       },
-       "optionalDependencies": {
--        "@img/sharp-libvips-linux-ppc64": "1.3.3"
-+        "@img/sharp-libvips-linux-ppc64": "1.3.4"
-       }
-     },
-     "node_modules/@img/sharp-linux-riscv64": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-linux-riscv64/-/sharp-linux-riscv64-0.35.4.tgz",
--      "integrity": "sha512-cPbNChoRURAWdebDIHSenxRpgEdy7JkPydSnUxRm9VvKD7m0/xVaR/8Fzlu81pk5nHEvHH87UZUA7cTtwnbJSA==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-linux-riscv64/-/sharp-linux-riscv64-0.35.5.tgz",
-+      "integrity": "sha512-LtdreXguaavKODPIfzJ4kffx7UNt1omwtK0rch4EBbbSTXPnxWmYSayXdLJw0fJzQ97kHt1gL/yh4tvU+nCyRQ==",
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -2161,9 +2107,6 @@
        "cpu": [
          "riscv64"
        ],
-@@ -3503,13 +3044,13 @@
-         "url": "https://opencollective.com/libvips"
-       },
-       "optionalDependencies": {
--        "@img/sharp-libvips-linux-riscv64": "1.3.3"
-+        "@img/sharp-libvips-linux-riscv64": "1.3.4"
-       }
-     },
-     "node_modules/@img/sharp-linux-s390x": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-linux-s390x/-/sharp-linux-s390x-0.35.4.tgz",
--      "integrity": "sha512-RY0JFY8Fd6RonCBtHz+DvadaPkXDSI1AUn6yWL9TipqkZ1vY8w8evqdgyDFnkm4/K1ve1TvZiaePP5oSd4+WVQ==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-linux-s390x/-/sharp-linux-s390x-0.35.5.tgz",
-+      "integrity": "sha512-UZasTOFiYzotTsGOCu42BfUzP6Tu6Do/947iRm1RsLKvlllxwGcn4RN27LibGWceix4Y+Pmw3jsnTcCQIgWjqA==",
-       "cpu": [
-         "s390x"
-       ],
-@@ -3525,13 +3066,13 @@
-         "url": "https://opencollective.com/libvips"
-       },
-       "optionalDependencies": {
--        "@img/sharp-libvips-linux-s390x": "1.3.3"
-+        "@img/sharp-libvips-linux-s390x": "1.3.4"
-       }
-     },
-     "node_modules/@img/sharp-linux-x64": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.4.tgz",
--      "integrity": "sha512-9qvvEAuk8k89TfWUoX2htWjbAMX8p+NxCppjpcg5k6xMsjhBQPTsoIh36h9Qde4WRuGpJeYnOjdosDn/cnv+OA==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.5.tgz",
-+      "integrity": "sha512-SxFtLTeJInhAA9Q836kux2vZNeOBQEx658qvbboZScr0wIARym3IcGmW7KpVD5sbVg0Ojy+udFQdayYIZyoNog==",
-       "cpu": [
-         "x64"
-       ],
-@@ -3547,13 +3088,13 @@
-         "url": "https://opencollective.com/libvips"
-       },
-       "optionalDependencies": {
--        "@img/sharp-libvips-linux-x64": "1.3.3"
-+        "@img/sharp-libvips-linux-x64": "1.3.4"
-       }
-     },
-     "node_modules/@img/sharp-linuxmusl-arm64": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-linuxmusl-arm64/-/sharp-linuxmusl-arm64-0.35.4.tgz",
--      "integrity": "sha512-KB5jxpfWQTr0nc3xdHtWChdbifHrBGsd2SM62Eyxrl8afikm+f5qGBU75SJIZBT/S1MC8XyacdlXBMSWq6OURA==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-linuxmusl-arm64/-/sharp-linuxmusl-arm64-0.35.5.tgz",
-+      "integrity": "sha512-9HbMclmI1zlNkFRs3z9/eBtDjfD0sGlrX1z6b1qwmiFY5ElDLh4BC0LPBdVp7z1DXFiKlIcznf+ZlsuZzLxQqg==",
-       "cpu": [
-         "arm64"
-       ],
-@@ -3569,13 +3110,13 @@
-         "url": "https://opencollective.com/libvips"
-       },
-       "optionalDependencies": {
--        "@img/sharp-libvips-linuxmusl-arm64": "1.3.3"
-+        "@img/sharp-libvips-linuxmusl-arm64": "1.3.4"
-       }
-     },
-     "node_modules/@img/sharp-linuxmusl-x64": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-linuxmusl-x64/-/sharp-linuxmusl-x64-0.35.4.tgz",
--      "integrity": "sha512-f+eZJZIQNEEd26RPSW+76chwOf1XtA2Y/O+5ocVyLliHkeih3e+jhLVBdNTd2rS3IbNXK8+ug93Vf5ZXtF5Lxg==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-linuxmusl-x64/-/sharp-linuxmusl-x64-0.35.5.tgz",
-+      "integrity": "sha512-4KOphqB035HrVdqLZfCgMzzERrQkkzOwRhl4OAkRO1YCldbaFjySXMaK534Mo0V+LndnlJk+sbUyLeU0ULyD1A==",
-       "cpu": [
-         "x64"
-       ],
-@@ -3591,13 +3132,13 @@
-         "url": "https://opencollective.com/libvips"
-       },
-       "optionalDependencies": {
--        "@img/sharp-libvips-linuxmusl-x64": "1.3.3"
-+        "@img/sharp-libvips-linuxmusl-x64": "1.3.4"
-       }
-     },
-     "node_modules/@img/sharp-wasm32": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-wasm32/-/sharp-wasm32-0.35.4.tgz",
--      "integrity": "sha512-zQnl4Kwp7Q6NHsENtU2T/00Zi+w3AQNwz3+UaTyVBy2FpXrzXzGjndpK61onhZjRtRpQXxCTeqw19bVyXOh7jA==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-wasm32/-/sharp-wasm32-0.35.5.tgz",
-+      "integrity": "sha512-Ptsga1su4tQx+LLF1ECS9U6nz5kmrXKo6XVbtR48Ke3ZRxxgaWBu7IDtEe1quo8hiupwm6WFqxVlXaSf7IINGQ==",
-       "license": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
        "optional": true,
-       "dependencies": {
-@@ -3611,16 +3152,16 @@
-       }
-     },
-     "node_modules/@img/sharp-webcontainers-wasm32": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-webcontainers-wasm32/-/sharp-webcontainers-wasm32-0.35.4.tgz",
--      "integrity": "sha512-ESfNkywmCfPNyaZjxooddJQiQ+l/nTpGEOGthxiLnIHXC/CmcBixnfwUleX9mCz9ovrUUvKMap/pm8RYbzfwaA==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-webcontainers-wasm32/-/sharp-webcontainers-wasm32-0.35.5.tgz",
-+      "integrity": "sha512-hfhF/FmoQyTUkA0bIKFOtw536BQSeBMe6BF6QyWlrPxT754+TFLaZ7sKKTfvvM0yJgKgaYTwnFCIZ/GuDw5SUA==",
+       "os": [
+@@ -2177,9 +2120,6 @@
        "cpu": [
-         "wasm32"
+         "x64"
        ],
-       "license": "Apache-2.0",
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
        "optional": true,
-       "dependencies": {
--        "@img/sharp-wasm32": "0.35.4"
-+        "@img/sharp-wasm32": "0.35.5"
-       },
-       "engines": {
-         "node": ">=20.9.0"
-@@ -3630,9 +3171,9 @@
-       }
-     },
-     "node_modules/@img/sharp-win32-arm64": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-win32-arm64/-/sharp-win32-arm64-0.35.4.tgz",
--      "integrity": "sha512-iNdlBX9gLVvqe2I3uIJSIKTq6wckP/DYxZtcqxm09x5Gi24DnFBmPAWZmr60ZyYMG0xlzo6goG3670ar+RXvRw==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-win32-arm64/-/sharp-win32-arm64-0.35.5.tgz",
-+      "integrity": "sha512-X4t7g+7ZA5DKblCBEXGjUqqemj4vczING/5viFwAL8h4N3qYeyjwdCvRLHi4EdOUI+2Z7UFlp1VM+p/AuEtm6Q==",
-       "cpu": [
-         "arm64"
-       ],
-@@ -3649,9 +3190,9 @@
-       }
-     },
-     "node_modules/@img/sharp-win32-ia32": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-win32-ia32/-/sharp-win32-ia32-0.35.4.tgz",
--      "integrity": "sha512-kqRsbaa5CS6KHlpxnN7WhE6vAAugXyZButpRdvDWetlv6Qv4N9WTcrWzF7tXfB9T7MsoadqdI8hmwLq6UlLvtw==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-win32-ia32/-/sharp-win32-ia32-0.35.5.tgz",
-+      "integrity": "sha512-5Zm82LoBc43nhwNybZlG7Y1KO//Zhsn306fQl29ZOuStHLGTo3BWL83q3cznX0poxSAMuYL1On/BHBxkBeKr6A==",
-       "cpu": [
-         "ia32"
-       ],
-@@ -3668,9 +3209,9 @@
-       }
-     },
-     "node_modules/@img/sharp-win32-x64": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/@img/sharp-win32-x64/-/sharp-win32-x64-0.35.4.tgz",
--      "integrity": "sha512-XtmnYhBcrORsJ4XJngyzr/EWP0hRZLAZRFaApdKuviyqF78+ylxh2y06ZmtULAMOnObJ3ucpN0AcwSWnMowTRg==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/@img/sharp-win32-x64/-/sharp-win32-x64-0.35.5.tgz",
-+      "integrity": "sha512-x76eH0vEiHlcMQu8Y8IenntaACtddpT6W0wmXtWrnKcnKI7ME5DdgqhAD6SEWOEl1v2zDvkZDhFA9KnURwpfqg==",
+       "os": [
+@@ -2193,9 +2133,6 @@
        "cpu": [
          "x64"
        ],
-@@ -3686,6 +3227,12 @@
-         "url": "https://opencollective.com/libvips"
-       }
-     },
-+    "node_modules/@isaacs/nonrecursive-glob-match": {
-+      "version": "1.1.9",
-+      "resolved": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.9.tgz",
-+      "integrity": "sha512-uXuV6TxU6czn7KUFnzIMwFCv4WJjOQWFViuBHIagewb5IVG4wvziEE6PIecZ68onEFrvfIRFoI1CqsQrKnC3tA==",
-+      "license": "BlueOak-1.0.0"
-+    },
-     "node_modules/@jridgewell/gen-mapping": {
-       "version": "0.3.13",
-       "resolved": "https://registry.npmjs.org/@jridgewell/gen-mapping/-/gen-mapping-0.3.13.tgz",
-@@ -3760,15 +3307,15 @@
-       }
-     },
-     "node_modules/@next/env": {
--      "version": "16.3.6",
--      "resolved": "https://registry.npmjs.org/@next/env/-/env-16.3.6.tgz",
--      "integrity": "sha512-x9Vblze1EbtltQYnNH38xCPWU3TVfBd1eXqA3+w9+BTpedkkdNpAaltXlGQ/nsc1+E0mVTNrtcbX3GoO09zeLQ==",
-+      "version": "16.4.6",
-+      "resolved": "https://registry.npmjs.org/@next/env/-/env-16.4.6.tgz",
-+      "integrity": "sha512-SunBjJ6t+oBtecS3dTjdVuMhUogP5wD/vrGL5EVuQYM1iS4O5ilL51HkiJ3sPjMzRHiCChvr4dbaSJbR7F3lxA==",
-       "license": "MIT"
-     },
-     "node_modules/@next/eslint-plugin-next": {
--      "version": "16.3.6",
--      "resolved": "https://registry.npmjs.org/@next/eslint-plugin-next/-/eslint-plugin-next-16.3.6.tgz",
--      "integrity": "sha512-jowwDX+7DOlDIjJLgTMxudw+k37QnWu1JkZLkSi9MaJBfDYcfhAPMKBhXL0idYzFN/AGg//axnOR4cLkHX/Rng==",
-+      "version": "16.4.6",
-+      "resolved": "https://registry.npmjs.org/@next/eslint-plugin-next/-/eslint-plugin-next-16.4.6.tgz",
-+      "integrity": "sha512-HdqERVOafOD8JaUSAkwf9aSu/1rsHlkN8C5GcXYBH3C/z1MxBhZFxB5rz/xqMMRiIj7r9tIv8OCLQ9JWUxCvWA==",
-       "dev": true,
+-      "libc": [
+-        "musl"
+-      ],
        "license": "MIT",
-       "dependencies": {
-@@ -3777,9 +3324,9 @@
-       }
-     },
-     "node_modules/@next/swc-darwin-arm64": {
--      "version": "16.3.6",
--      "resolved": "https://registry.npmjs.org/@next/swc-darwin-arm64/-/swc-darwin-arm64-16.3.6.tgz",
--      "integrity": "sha512-E/7GEqaUkt8mk/T8v9lAnrhzR06kdq1ZBkC12F8tAMkdIadwNp3H1KqHynDHrpcTlGCUdq/qu6vUL2aYVyYBdw==",
-+      "version": "16.4.6",
-+      "resolved": "https://registry.npmjs.org/@next/swc-darwin-arm64/-/swc-darwin-arm64-16.4.6.tgz",
-+      "integrity": "sha512-kJ4VVZkley17xKaJx72QN2IBqjrj7zenCQZaUF0l9ShS/1Mt2kW4+Z5KGG6vgr3L/J562xTOizVyM1iA/u5nlg==",
+       "optional": true,
+       "os": [
+@@ -2277,9 +2214,6 @@
        "cpu": [
          "arm64"
        ],
-@@ -3793,9 +3340,9 @@
-       }
-     },
-     "node_modules/@next/swc-darwin-x64": {
--      "version": "16.3.6",
--      "resolved": "https://registry.npmjs.org/@next/swc-darwin-x64/-/swc-darwin-x64-16.3.6.tgz",
--      "integrity": "sha512-yBE893/nDWTlaiBD1p+qgt7NUen4U5R6FXyH0s67Npq1S3E0cVSef1WIXC2xBRgQvwAvJq6DnS6Y6PrY0cy4Ew==",
-+      "version": "16.4.6",
-+      "resolved": "https://registry.npmjs.org/@next/swc-darwin-x64/-/swc-darwin-x64-16.4.6.tgz",
-+      "integrity": "sha512-eIPGZIqC+8JKaeZmvnCANJQF4xWkkHqSnAAajtFxgwDMAOnCgxNvP52SeWZ41PyVwoe+Le/NQuZSaQ8j7YshSA==",
-       "cpu": [
-         "x64"
-       ],
-@@ -3809,9 +3356,9 @@
-       }
-     },
-     "node_modules/@next/swc-linux-arm64-gnu": {
--      "version": "16.3.6",
--      "resolved": "https://registry.npmjs.org/@next/swc-linux-arm64-gnu/-/swc-linux-arm64-gnu-16.3.6.tgz",
--      "integrity": "sha512-KJDpjBqBPYlvkivmyrp+Qys6k/7ksbqGQvRVc6ZEGfR+cjQxx+nUkJaWmNZJsmoOrqYNbaXByF8wa0lBwDhB3Q==",
-+      "version": "16.4.6",
-+      "resolved": "https://registry.npmjs.org/@next/swc-linux-arm64-gnu/-/swc-linux-arm64-gnu-16.4.6.tgz",
-+      "integrity": "sha512-9nI6O8vvczH2D9ZNdMGqb/3NuT15T9ksOZnAmx9/gjF2cOi74+xxyf1Hk96uIMfm14c9y6wHeBq6SH8g6udvcA==",
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -2296,9 +2230,6 @@
        "cpu": [
          "arm64"
        ],
-@@ -3825,9 +3372,9 @@
-       }
-     },
-     "node_modules/@next/swc-linux-arm64-musl": {
--      "version": "16.3.6",
--      "resolved": "https://registry.npmjs.org/@next/swc-linux-arm64-musl/-/swc-linux-arm64-musl-16.3.6.tgz",
--      "integrity": "sha512-mqNg2K+hvWskSRb/QM+Ix412DvBsuSF0XV+frTSw5vmoucNnIlynFwKYew8D01bfATErMOM7Bujrf0BA5DRKFA==",
-+      "version": "16.4.6",
-+      "resolved": "https://registry.npmjs.org/@next/swc-linux-arm64-musl/-/swc-linux-arm64-musl-16.4.6.tgz",
-+      "integrity": "sha512-7/qPhTxDp2ScluOJOhLuhWmlA17o1yZ0SIgpISBCpBxXgtnK4+KGywBpFkfLPiU1rnSM1faFGzYkH6i7JdTrqA==",
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -2315,9 +2246,6 @@
        "cpu": [
+         "x64"
+       ],
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -2334,9 +2262,6 @@
+       "cpu": [
+         "x64"
+       ],
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -2716,9 +2641,6 @@
          "arm64"
        ],
-@@ -3841,9 +3388,9 @@
-       }
-     },
-     "node_modules/@next/swc-linux-x64-gnu": {
--      "version": "16.3.6",
--      "resolved": "https://registry.npmjs.org/@next/swc-linux-x64-gnu/-/swc-linux-x64-gnu-16.3.6.tgz",
--      "integrity": "sha512-nFncBNGAYouRHjRVaITs9beZRfhX4ssVwpnvPIAbkZVH6LtGoAVlH4bJ8Cnf9SOo9bsXgPFer/GdHtEE3JNOkw==",
-+      "version": "16.4.6",
-+      "resolved": "https://registry.npmjs.org/@next/swc-linux-x64-gnu/-/swc-linux-x64-gnu-16.4.6.tgz",
-+      "integrity": "sha512-oOpbNa8XOW1qCGd9VvzC4fbkkRxEls7/WI6tz+YHC0xRA7KpV1U7DrAnCPjzVyOk/karzWEepCOcTIDmwK8FwQ==",
-       "cpu": [
-         "x64"
-       ],
-@@ -3857,9 +3404,9 @@
-       }
-     },
-     "node_modules/@next/swc-linux-x64-musl": {
--      "version": "16.3.6",
--      "resolved": "https://registry.npmjs.org/@next/swc-linux-x64-musl/-/swc-linux-x64-musl-16.3.6.tgz",
--      "integrity": "sha512-5Mf3cHDGR/Iz0ng2Bj3zUR3p5QS9YK3Hn2QiAfavFmyF48zwThAjpFoiTKNIcOHLYS4zEk+gzyJ/9deQ2ZB8yQ==",
-+      "version": "16.4.6",
-+      "resolved": "https://registry.npmjs.org/@next/swc-linux-x64-musl/-/swc-linux-x64-musl-16.4.6.tgz",
-+      "integrity": "sha512-aM8CZ+OR2EwXaAYw7KGkW2GDmNDsLBIRe1MMRZCJPTdw/xhTD0IMUVO4sf3KqrzuRouGzwwLZn34+gFeVXiUQA==",
-       "cpu": [
-         "x64"
-       ],
-@@ -3873,9 +3420,9 @@
-       }
-     },
-     "node_modules/@next/swc-win32-arm64-msvc": {
--      "version": "16.3.6",
--      "resolved": "https://registry.npmjs.org/@next/swc-win32-arm64-msvc/-/swc-win32-arm64-msvc-16.3.6.tgz",
--      "integrity": "sha512-0jkJy0C2kbrJWTk4YLa3xk80pVBpx8FCHJym7CnUfDAXe/FWv5qT7SQJbR0KuemyxaEDlEx5WT4VQJoTW+/9Qw==",
-+      "version": "16.4.6",
-+      "resolved": "https://registry.npmjs.org/@next/swc-win32-arm64-msvc/-/swc-win32-arm64-msvc-16.4.6.tgz",
-+      "integrity": "sha512-U0p7/tEtqvHX2crhd841CDwKtp5CFkKXVjOhmfccR3Pvp64sj8KBwRqsvltqLOwVBbj0NtkxwXSDpEHYGbxeXQ==",
-       "cpu": [
+       "dev": true,
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -2736,9 +2658,6 @@
          "arm64"
        ],
-@@ -3889,9 +3436,9 @@
-       }
-     },
-     "node_modules/@next/swc-win32-x64-msvc": {
--      "version": "16.3.6",
--      "resolved": "https://registry.npmjs.org/@next/swc-win32-x64-msvc/-/swc-win32-x64-msvc-16.3.6.tgz",
--      "integrity": "sha512-/YXjI1e5OXcZ7YpxRwgP/1jAV/SBKTzeVKqN2mk7mLpcICsyn3Gl5+dIfDTJp70M0ccMhyMMRso4v6mPDCGepg==",
-+      "version": "16.4.6",
-+      "resolved": "https://registry.npmjs.org/@next/swc-win32-x64-msvc/-/swc-win32-x64-msvc-16.4.6.tgz",
-+      "integrity": "sha512-3ZG15/5WIdlTQsIEvc9sPTTSL5XFrlLklIKmfF4fwsDnoAhu6NcBDXsk3mbGxNyo6aVLEGex+fHCv2MahY7a9g==",
-       "cpu": [
+       "dev": true,
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -2756,9 +2675,6 @@
          "x64"
        ],
-@@ -5777,7 +5324,6 @@
-       "version": "4.0.4",
-       "resolved": "https://registry.npmjs.org/balanced-match/-/balanced-match-4.0.4.tgz",
-       "integrity": "sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==",
--      "dev": true,
-       "license": "MIT",
-       "engines": {
-         "node": "18 || 20 || >=22"
-@@ -5804,9 +5350,9 @@
-       "license": "MIT"
-     },
-     "node_modules/baseline-browser-mapping": {
--      "version": "2.11.14",
--      "resolved": "https://registry.npmjs.org/baseline-browser-mapping/-/baseline-browser-mapping-2.11.14.tgz",
--      "integrity": "sha512-JyJ954WzuIR8/FFzX0o5krdSTrBAkcCSRfWSleRsIHSWV+cZe2FI1PKggVkFke1hBldRs+LRxUczzE9iPmgZww==",
-+      "version": "2.11.40",
-+      "resolved": "https://registry.npmjs.org/baseline-browser-mapping/-/baseline-browser-mapping-2.11.40.tgz",
-+      "integrity": "sha512-WJhaQ3kW5+5BpOduI64ewvykhCyK/IHHG5jCIzivmW2nkYPRowUjs0DbBXY4CAr1LLrN7QEzZGL9727aXH9sJA==",
-       "license": "Apache-2.0",
-       "bin": {
-         "baseline-browser-mapping": "dist/cli.cjs"
-@@ -5844,10 +5390,9 @@
-       "license": "MIT"
-     },
-     "node_modules/brace-expansion": {
--      "version": "5.0.9",
--      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.0.9.tgz",
--      "integrity": "sha512-ScQ4IuvIEF1TMlP7Zt+vjJ//9zlPb2SDcxWxM3bk8s6t6GGdJ7KO1dCcTidOPJKePW30LE/2cT7wCyPho9/Wxg==",
--      "dev": true,
-+      "version": "5.0.12",
-+      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.0.12.tgz",
-+      "integrity": "sha512-YovQ3rzhaLMIrDjNDMkNS01tea93qhEhG5xy8f6+R0l+dw3Ki+5sCoIoI942iuLZTHWogWktgwVDhU09iNEimQ==",
-       "license": "MIT",
-       "dependencies": {
-         "balanced-match": "^4.0.2"
-@@ -5870,9 +5415,9 @@
-       }
-     },
-     "node_modules/browserslist": {
--      "version": "4.28.8",
--      "resolved": "https://registry.npmjs.org/browserslist/-/browserslist-4.28.8.tgz",
--      "integrity": "sha512-V2NpofLblG64mfOtSgDhOJESZEGogzDMBv/q+W6oc4LXWP/q75eOXoOaaOu1EOadB9U4Bwx/e0yzbvwKH8zalA==",
-+      "version": "4.29.6",
-+      "resolved": "https://registry.npmjs.org/browserslist/-/browserslist-4.29.6.tgz",
-+      "integrity": "sha512-CmVVIQ3RVc5HxYEc9X84GvxK/C8C1wH8TlKAiO7uTxF8PDwt7r8t9Qk3J9NkMOVzX5O/HbLv3yzxZg9HPrnI9w==",
        "dev": true,
-       "funding": [
-         {
-@@ -5890,11 +5435,11 @@
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -2776,9 +2692,6 @@
+         "x64"
        ],
-       "license": "MIT",
-       "dependencies": {
--        "baseline-browser-mapping": "^2.11.12",
--        "caniuse-lite": "^1.0.30001809",
--        "electron-to-chromium": "^1.5.402",
--        "node-releases": "^2.0.53",
--        "update-browserslist-db": "^1.3.0"
-+        "baseline-browser-mapping": "^2.11.37",
-+        "caniuse-lite": "^1.0.30001826",
-+        "electron-to-chromium": "^1.5.486",
-+        "node-releases": "^2.0.64",
-+        "update-browserslist-db": "^1.4.0"
-       },
-       "bin": {
-         "browserslist": "cli.js"
-@@ -5970,9 +5515,9 @@
-       }
-     },
-     "node_modules/caniuse-lite": {
--      "version": "1.0.30001809",
--      "resolved": "https://registry.npmjs.org/caniuse-lite/-/caniuse-lite-1.0.30001809.tgz",
--      "integrity": "sha512-xxWVywk6a6Arlk+hymeycyn/VgqEfLDxupvhH/xiY5SJ/18kmi9o6MiO320DCUzypORHLtvh0I4i04tUhCNHNQ==",
-+      "version": "1.0.30001828",
-+      "resolved": "https://registry.npmjs.org/caniuse-lite/-/caniuse-lite-1.0.30001828.tgz",
-+      "integrity": "sha512-7MWeT+3DlrpuDybTWHl4Zb1Z80Z1fLLnOXuBjDXebzDVcqnEWUlV8JcbASg8B8BhcW8QT2UiR1KAtzYFIZHZYA==",
-       "funding": [
-         {
-           "type": "opencollective",
-@@ -6150,6 +5695,7 @@
-       "version": "7.0.6",
-       "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",
-       "integrity": "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==",
-+      "dev": true,
-       "license": "MIT",
-       "dependencies": {
-         "path-key": "^3.1.0",
-@@ -6978,9 +6524,9 @@
-       }
-     },
-     "node_modules/electron-to-chromium": {
--      "version": "1.5.407",
--      "resolved": "https://registry.npmjs.org/electron-to-chromium/-/electron-to-chromium-1.5.407.tgz",
--      "integrity": "sha512-4R8XgQOdfxexCd/u63lRm6wCHjECwI45MV9wxAs2ggtfWe2hwlo1ql97jKsju2IcJ+jFSTwBssyYoiWhh7mauQ==",
-+      "version": "1.5.495",
-+      "resolved": "https://registry.npmjs.org/electron-to-chromium/-/electron-to-chromium-1.5.495.tgz",
-+      "integrity": "sha512-dZcmtNbDI5oeT9uP9Z+D7h/H5C1mvBewDTLgZgo9WgyPmqOXSt2cmoCK99evPygUOn9lyXZ4w0Eb8APrkBjqBA==",
        "dev": true,
-       "license": "ISC"
-     },
-@@ -7291,21 +6837,21 @@
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MIT",
+       "optional": true,
+       "os": [
+@@ -5437,9 +5350,9 @@
        }
      },
-     "node_modules/eslint-config-next": {
--      "version": "16.3.6",
--      "resolved": "https://registry.npmjs.org/eslint-config-next/-/eslint-config-next-16.3.6.tgz",
--      "integrity": "sha512-1Upt3U7BDwU+ilpe2byZjAfts9oNq4d4fv/zXEvs8/4yS+cwOQW/WCxUNy8gCDquX67SzeehDvKblVC6ZBMocQ==",
-+      "version": "16.4.6",
-+      "resolved": "https://registry.npmjs.org/eslint-config-next/-/eslint-config-next-16.4.6.tgz",
-+      "integrity": "sha512-IBGGrVf9E6pL0NGL0hmeicVGeSyv1VEzIWq6IecDqkw+YFByhEtDJS9u1r6s6a1VxK6rssh69KyNFQUgfaacqw==",
+     "node_modules/dompurify": {
+-      "version": "3.4.17",
+-      "resolved": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.17.tgz",
+-      "integrity": "sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==",
++      "version": "3.5.1",
++      "resolved": "https://registry.npmjs.org/dompurify/-/dompurify-3.5.1.tgz",
++      "integrity": "sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==",
        "dev": true,
-       "license": "MIT",
-       "dependencies": {
--        "@next/eslint-plugin-next": "16.3.6",
-+        "@next/eslint-plugin-next": "16.4.6",
-         "eslint-import-resolver-node": "^0.3.6",
-         "eslint-import-resolver-typescript": "^3.5.2",
-         "eslint-plugin-import": "^2.32.0",
-         "eslint-plugin-jsx-a11y": "^6.10.0",
-         "eslint-plugin-react": "^7.37.0",
--        "eslint-plugin-react-hooks": "^7.0.0",
-+        "eslint-plugin-react-hooks": "^7.1.0",
-         "globals": "16.4.0",
--        "typescript-eslint": "^8.46.0"
-+        "typescript-eslint": "^8.56.0"
-       },
-       "peerDependencies": {
-         "eslint": ">=9.0.0",
-@@ -7325,9 +6871,9 @@
-       "license": "MIT"
-     },
-     "node_modules/eslint-config-next/node_modules/brace-expansion": {
--      "version": "1.1.18",
--      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-1.1.18.tgz",
--      "integrity": "sha512-Edep/X9fGqVNmzKBVsDYIOtD+z1tuezV70LBjdCst9Tqu76lsnvRiZ6oTic1n+/BIwX6QDGAO94PN4N2SADvtw==",
-+      "version": "1.1.21",
-+      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-1.1.21.tgz",
-+      "integrity": "sha512-9zeA+KLZNNzglF2TPKRQEDyx6Yby7daAkuy8MiPzpXPsYDWi/DRM8jmwUDxokQjYqBpv5DgPiwD4h4ZZSy1Ujw==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
-@@ -7477,26 +7023,6 @@
-         "eslint": "^3 || ^4 || ^5 || ^6 || ^7 || ^8 || ^9.7"
-       }
-     },
--    "node_modules/eslint-config-next/node_modules/eslint-plugin-react-hooks": {
--      "version": "7.0.1",
--      "resolved": "https://registry.npmjs.org/eslint-plugin-react-hooks/-/eslint-plugin-react-hooks-7.0.1.tgz",
--      "integrity": "sha512-O0d0m04evaNzEPoSW+59Mezf8Qt0InfgGIBJnpC0h3NH/WjUAR7BIKUfysC6todmtiZ/A0oUVS8Gce0WhBrHsA==",
--      "dev": true,
--      "license": "MIT",
--      "dependencies": {
--        "@babel/core": "^7.24.4",
--        "@babel/parser": "^7.24.4",
--        "hermes-parser": "^0.25.1",
--        "zod": "^3.25.0 || ^4.0.0",
--        "zod-validation-error": "^3.5.0 || ^4.0.0"
--      },
--      "engines": {
--        "node": ">=18"
--      },
--      "peerDependencies": {
--        "eslint": "^3.0.0 || ^4.0.0 || ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0-0 || ^9.0.0"
--      }
--    },
-     "node_modules/eslint-config-next/node_modules/minimatch": {
-       "version": "3.1.5",
-       "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-3.1.5.tgz",
-@@ -7594,6 +7120,26 @@
-         "ms": "^2.1.1"
-       }
-     },
-+    "node_modules/eslint-plugin-react-hooks": {
-+      "version": "7.1.1",
-+      "resolved": "https://registry.npmjs.org/eslint-plugin-react-hooks/-/eslint-plugin-react-hooks-7.1.1.tgz",
-+      "integrity": "sha512-f2I7Gw6JbvCexzIInuSbZpfdQ44D7iqdWX01FKLvrPgqxoE7oMj8clOfto8U6vYiz4yd5oKu39rRSVOe1zRu0g==",
-+      "dev": true,
-+      "license": "MIT",
-+      "dependencies": {
-+        "@babel/core": "^7.24.4",
-+        "@babel/parser": "^7.24.4",
-+        "hermes-parser": "^0.25.1",
-+        "zod": "^3.25.0 || ^4.0.0",
-+        "zod-validation-error": "^3.5.0 || ^4.0.0"
-+      },
-+      "engines": {
-+        "node": ">=18"
-+      },
-+      "peerDependencies": {
-+        "eslint": "^3.0.0 || ^4.0.0 || ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0-0 || ^9.0.0 || ^10.0.0"
-+      }
-+    },
-     "node_modules/eslint-scope": {
-       "version": "8.4.0",
-       "resolved": "https://registry.npmjs.org/eslint-scope/-/eslint-scope-8.4.0.tgz",
-@@ -7649,9 +7195,9 @@
-       "license": "MIT"
-     },
-     "node_modules/eslint/node_modules/brace-expansion": {
--      "version": "1.1.18",
--      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-1.1.18.tgz",
--      "integrity": "sha512-Edep/X9fGqVNmzKBVsDYIOtD+z1tuezV70LBjdCst9Tqu76lsnvRiZ6oTic1n+/BIwX6QDGAO94PN4N2SADvtw==",
-+      "version": "1.1.21",
-+      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-1.1.21.tgz",
-+      "integrity": "sha512-9zeA+KLZNNzglF2TPKRQEDyx6Yby7daAkuy8MiPzpXPsYDWi/DRM8jmwUDxokQjYqBpv5DgPiwD4h4ZZSy1Ujw==",
-       "dev": true,
-       "license": "MIT",
-       "dependencies": {
-@@ -8735,6 +8281,7 @@
-       "version": "5.3.2",
-       "resolved": "https://registry.npmjs.org/ignore/-/ignore-5.3.2.tgz",
-       "integrity": "sha512-hsBTNUqQTDwkWtcdYI2i06Y/nUBEsNEDJKjWdigLvegy8kDuJAS8uRlpkkcQpyEXL0Z/pjDy5HBmMjRCJ2gq+g==",
-+      "dev": true,
-       "license": "MIT",
-       "engines": {
-         "node": ">= 4"
-@@ -9286,6 +8833,7 @@
-       "version": "2.0.0",
-       "resolved": "https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz",
-       "integrity": "sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==",
-+      "dev": true,
-       "license": "ISC"
-     },
-     "node_modules/iterator.prototype": {
-@@ -9324,9 +8872,9 @@
-       "license": "MIT"
-     },
-     "node_modules/js-yaml": {
--      "version": "5.2.3",
--      "resolved": "https://registry.npmjs.org/js-yaml/-/js-yaml-5.2.3.tgz",
--      "integrity": "sha512-n+mUVyUX5bVv7G/G2zyIHOhdxfuU1dY2NOFzTQUWiMUbFss8b57NFlgCCaggU78wSw5KVS9cllzeLyzyR+n5nw==",
-+      "version": "5.4.1",
-+      "resolved": "https://registry.npmjs.org/js-yaml/-/js-yaml-5.4.1.tgz",
-+      "integrity": "sha512-28R/k+NAjeuf7+CKlTxWZVExJGwVVLwY06DgEnOMz2gEpfNkDcD7QvyiVPT0xy0XXhU8vHsd4Ot42OOPdJG7dQ==",
-       "funding": [
-         {
-           "type": "github",
-@@ -9967,6 +9515,18 @@
-         "node": ">= 20"
-       }
-     },
-+    "node_modules/marked-cjk-friendly": {
-+      "version": "0.1.2",
-+      "resolved": "https://registry.npmjs.org/marked-cjk-friendly/-/marked-cjk-friendly-0.1.2.tgz",
-+      "integrity": "sha512-GUj8HjiEbur9yhgUo52FBgKizggF1QtT6gVdrYdWW6ZB4lVVjgS3EyyXPyfyRD0V4ghGRPlO7MO80rgSWbm0eA==",
-+      "license": "MIT",
-+      "engines": {
-+        "node": ">=18"
-+      },
-+      "peerDependencies": {
-+        "marked": ">=15.0.0"
-+      }
-+    },
-     "node_modules/math-intrinsics": {
-       "version": "1.1.0",
-       "resolved": "https://registry.npmjs.org/math-intrinsics/-/math-intrinsics-1.1.0.tgz",
-@@ -11142,12 +10702,12 @@
-       "license": "MIT"
-     },
-     "node_modules/next": {
--      "version": "16.3.6",
--      "resolved": "https://registry.npmjs.org/next/-/next-16.3.6.tgz",
--      "integrity": "sha512-L+otWM/aQbYTx98aZhgEoMb4bZAXx1YVW4UMA/vuCyCoWG5HJyZUili8QAkqzrcC+5///tsz3s0M+SlyB5bLMw==",
-+      "version": "16.4.6",
-+      "resolved": "https://registry.npmjs.org/next/-/next-16.4.6.tgz",
-+      "integrity": "sha512-QZJiYhaZLJMo2KpkQGQIwvmd79WVsAWeYIU554a8d7zArS3si/IRy3lBNV/rtYhE70oLwdLYhPAXLPx8HwcwtA==",
-       "license": "MIT",
-       "dependencies": {
--        "@next/env": "16.3.6",
-+        "@next/env": "16.4.6",
-         "@swc/helpers": "0.5.23",
-         "baseline-browser-mapping": "^2.9.19",
-         "caniuse-lite": "^1.0.30001579",
-@@ -11161,15 +10721,15 @@
-         "node": ">=20.9.0"
-       },
+       "license": "(MPL-2.0 OR Apache-2.0)",
        "optionalDependencies": {
--        "@next/swc-darwin-arm64": "16.3.6",
--        "@next/swc-darwin-x64": "16.3.6",
--        "@next/swc-linux-arm64-gnu": "16.3.6",
--        "@next/swc-linux-arm64-musl": "16.3.6",
--        "@next/swc-linux-x64-gnu": "16.3.6",
--        "@next/swc-linux-x64-musl": "16.3.6",
--        "@next/swc-win32-arm64-msvc": "16.3.6",
--        "@next/swc-win32-x64-msvc": "16.3.6",
--        "sharp": "^0.35.4"
-+        "@next/swc-darwin-arm64": "16.4.6",
-+        "@next/swc-darwin-x64": "16.4.6",
-+        "@next/swc-linux-arm64-gnu": "16.4.6",
-+        "@next/swc-linux-arm64-musl": "16.4.6",
-+        "@next/swc-linux-x64-gnu": "16.4.6",
-+        "@next/swc-linux-x64-musl": "16.4.6",
-+        "@next/swc-win32-arm64-msvc": "16.4.6",
-+        "@next/swc-win32-x64-msvc": "16.4.6",
-+        "sharp": "^0.35.5"
-       },
-       "peerDependencies": {
-         "@opentelemetry/api": "^1.1.0",
-@@ -11306,9 +10866,9 @@
+@@ -5509,12 +5422,12 @@
        }
      },
-     "node_modules/node-releases": {
--      "version": "2.0.53",
--      "resolved": "https://registry.npmjs.org/node-releases/-/node-releases-2.0.53.tgz",
--      "integrity": "sha512-D9UOmYG3UH1V+ENW56t5QXBwJw1YEY18ruVeus89Rw+SyIgjPkCO84bRzO3uNIYosJbNwiabWVn48o3uJLjxFQ==",
-+      "version": "2.0.66",
-+      "resolved": "https://registry.npmjs.org/node-releases/-/node-releases-2.0.66.tgz",
-+      "integrity": "sha512-uSMWN9/XtWzxaE0d9ZNHe00Hda6028AXH3WRjTsK71neiPCSeL5nGSD9MXTQX/6Qx0k7Op1AyyinmIUw9fBzrg==",
+     "node_modules/entities": {
+-      "version": "6.0.1",
+-      "resolved": "https://registry.npmjs.org/entities/-/entities-6.0.1.tgz",
+-      "integrity": "sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==",
++      "version": "9.0.0",
++      "resolved": "https://registry.npmjs.org/entities/-/entities-9.0.0.tgz",
++      "integrity": "sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg==",
+       "license": "BSD-2-Clause",
+       "engines": {
+-        "node": ">=0.12"
++        "node": ">=20.19.0"
+       },
+       "funding": {
+         "url": "https://github.com/fb55/entities?sponsor=1"
+@@ -5699,14 +5612,16 @@
+       }
+     },
+     "node_modules/es-toolkit": {
+-      "version": "1.46.1",
+-      "resolved": "https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.46.1.tgz",
+-      "integrity": "sha512-5eNtXOs3tbfxXOj04tjjseeWkRWaoCjdEI+96DgwzZoe6c9juL49pXlzAFTI72aWC9Y8p7168g6XIKjh7k6pyQ==",
++      "version": "1.53.1",
++      "resolved": "https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.53.1.tgz",
++      "integrity": "sha512-VhMc6IXmexu8iYFfL2aaAww6IvJTdHlqBLruLoEUs33YD4IcP5DdZcLOybMsMmmLsiy1c8PsiLsrM0DdIuuRUA==",
        "dev": true,
        "license": "MIT",
-       "engines": {
-@@ -11654,6 +11214,7 @@
-       "version": "3.1.1",
-       "resolved": "https://registry.npmjs.org/path-key/-/path-key-3.1.1.tgz",
-       "integrity": "sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==",
-+      "dev": true,
+       "workspaces": [
+         "docs",
+-        "benchmarks"
++        "benchmarks",
++        "tests/types",
++        "tests/browser-compat"
+       ]
+     },
+     "node_modules/escalade": {
+@@ -6018,9 +5933,9 @@
+       }
+     },
+     "node_modules/eslint-config-next/node_modules/semver": {
+-      "version": "6.3.1",
+-      "resolved": "https://registry.npmjs.org/semver/-/semver-6.3.1.tgz",
+-      "integrity": "sha512-BR7VvDCVHO+q2xBEWskxS6DJE1qRnb7DxzUrogb71CWoSficBxYsiAGd+Kl0mmq/MprG9yArRkyrQxTO6XjMzA==",
++      "version": "6.3.2",
++      "resolved": "https://registry.npmjs.org/semver/-/semver-6.3.2.tgz",
++      "integrity": "sha512-GYrCADwpu6yV5OAvchkQ27Z5wwMxWAEMg5NNWjyHh/5DboFFqbdbvYNIvZouQpxXyeMPoTOh0vdPYKlf0ZswdQ==",
+       "dev": true,
+       "license": "ISC",
+       "bin": {
+@@ -6857,16 +6772,16 @@
+       }
+     },
+     "node_modules/hast-util-from-html": {
+-      "version": "2.0.3",
+-      "resolved": "https://registry.npmjs.org/hast-util-from-html/-/hast-util-from-html-2.0.3.tgz",
+-      "integrity": "sha512-CUSRHXyKjzHov8yKsQjGOElXy/3EKpyX56ELnkHH34vDVw1N1XSQ1ZcAvTyAPtGqLTuKP/uxM+aLkSPqF/EtMw==",
++      "version": "2.1.0",
++      "resolved": "https://registry.npmjs.org/hast-util-from-html/-/hast-util-from-html-2.1.0.tgz",
++      "integrity": "sha512-873p9AuH93gBnATbH8rU3YvjTKxyrIeWd/M9tiLMzn3G82Os0xhQurctfnbYUSrDXoyjbJGpJ2qmTpefMw7ZaQ==",
+       "dev": true,
        "license": "MIT",
-       "engines": {
-         "node": ">=8"
-@@ -12454,9 +12015,9 @@
+       "dependencies": {
+         "@types/hast": "^3.0.0",
+         "devlop": "^1.1.0",
+         "hast-util-from-parse5": "^8.0.0",
+-        "parse5": "^7.0.0",
++        "parse5": "^8.0.0",
+         "vfile": "^6.0.0",
+         "vfile-message": "^4.0.0"
+       },
+@@ -6942,9 +6857,9 @@
+       }
+     },
+     "node_modules/hast-util-raw": {
+-      "version": "9.1.0",
+-      "resolved": "https://registry.npmjs.org/hast-util-raw/-/hast-util-raw-9.1.0.tgz",
+-      "integrity": "sha512-Y8/SBAHkZGoNkpzqqfCldijcuUKh7/su31kEBp67cFY09Wy0mTRgtsLYsiIxMJxlu0f6AA5SUTbDR8K0rxnbUw==",
++      "version": "9.2.2",
++      "resolved": "https://registry.npmjs.org/hast-util-raw/-/hast-util-raw-9.2.2.tgz",
++      "integrity": "sha512-JAT3l8Hv/HxrKo/6IyR5kz/5HYgrBHgT7NNTqFEQS+zngD8qVprN746bvWw2CdfIArPQBqJzCxMuJ5W7uCNd/g==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+@@ -6955,7 +6870,7 @@
+         "hast-util-to-parse5": "^8.0.0",
+         "html-void-elements": "^3.0.0",
+         "mdast-util-to-hast": "^13.0.0",
+-        "parse5": "^7.0.0",
++        "parse5": "^8.1.0",
+         "unist-util-position": "^5.0.0",
+         "unist-util-visit": "^5.0.0",
+         "vfile": "^6.0.0",
+@@ -8153,9 +8068,6 @@
+         "arm64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MPL-2.0",
+       "optional": true,
+       "os": [
+@@ -8177,9 +8089,6 @@
+         "arm64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MPL-2.0",
+       "optional": true,
+       "os": [
+@@ -8201,9 +8110,6 @@
+         "x64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "glibc"
+-      ],
+       "license": "MPL-2.0",
+       "optional": true,
+       "os": [
+@@ -8225,9 +8131,6 @@
+         "x64"
+       ],
+       "dev": true,
+-      "libc": [
+-        "musl"
+-      ],
+       "license": "MPL-2.0",
+       "optional": true,
+       "os": [
+@@ -9770,9 +9673,9 @@
+       }
+     },
+     "node_modules/node-exports-info/node_modules/semver": {
+-      "version": "6.3.1",
+-      "resolved": "https://registry.npmjs.org/semver/-/semver-6.3.1.tgz",
+-      "integrity": "sha512-BR7VvDCVHO+q2xBEWskxS6DJE1qRnb7DxzUrogb71CWoSficBxYsiAGd+Kl0mmq/MprG9yArRkyrQxTO6XjMzA==",
++      "version": "6.3.2",
++      "resolved": "https://registry.npmjs.org/semver/-/semver-6.3.2.tgz",
++      "integrity": "sha512-GYrCADwpu6yV5OAvchkQ27Z5wwMxWAEMg5NNWjyHh/5DboFFqbdbvYNIvZouQpxXyeMPoTOh0vdPYKlf0ZswdQ==",
+       "dev": true,
+       "license": "ISC",
+       "bin": {
+@@ -10124,12 +10027,12 @@
+       "license": "MIT"
+     },
+     "node_modules/parse5": {
+-      "version": "7.3.0",
+-      "resolved": "https://registry.npmjs.org/parse5/-/parse5-7.3.0.tgz",
+-      "integrity": "sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==",
++      "version": "8.1.1",
++      "resolved": "https://registry.npmjs.org/parse5/-/parse5-8.1.1.tgz",
++      "integrity": "sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==",
+       "license": "MIT",
+       "dependencies": {
+-        "entities": "^6.0.0"
++        "entities": "^9.0.0"
+       },
+       "funding": {
+         "url": "https://github.com/inikulin/parse5?sponsor=1"
+@@ -10974,9 +10877,9 @@
        "license": "MIT"
      },
      "node_modules/semver": {
@@ -5767,236 +4562,80 @@ index f5926cf..799c1d5 100644
        "license": "ISC",
        "bin": {
          "semver": "bin/semver.js"
-@@ -12522,9 +12083,9 @@
-       "license": "MIT"
-     },
-     "node_modules/sharp": {
--      "version": "0.35.4",
--      "resolved": "https://registry.npmjs.org/sharp/-/sharp-0.35.4.tgz",
--      "integrity": "sha512-n++8XWcj+jCOr2IOl7h8LbKnGBDY4aPbmprMONBNFdn0ImXqpGVv5zliDs0V9HbmbCQLpbuo2ej9rAoOQTvMDA==",
-+      "version": "0.35.5",
-+      "resolved": "https://registry.npmjs.org/sharp/-/sharp-0.35.5.tgz",
-+      "integrity": "sha512-Ywn4OnzGukp7CDMrp08RQ50YKmuwG47brZgIVPTvBaaAfQlRlygrRqSrxdCiL9M+LlzLBiJ68IR1QqvzHyjC7g==",
-       "license": "Apache-2.0",
-       "optional": true,
-       "dependencies": {
-@@ -12539,31 +12100,31 @@
-         "url": "https://opencollective.com/libvips"
-       },
-       "optionalDependencies": {
--        "@img/sharp-darwin-arm64": "0.35.4",
--        "@img/sharp-darwin-x64": "0.35.4",
--        "@img/sharp-freebsd-wasm32": "0.35.4",
--        "@img/sharp-libvips-darwin-arm64": "1.3.3",
--        "@img/sharp-libvips-darwin-x64": "1.3.3",
--        "@img/sharp-libvips-linux-arm": "1.3.3",
--        "@img/sharp-libvips-linux-arm64": "1.3.3",
--        "@img/sharp-libvips-linux-ppc64": "1.3.3",
--        "@img/sharp-libvips-linux-riscv64": "1.3.3",
--        "@img/sharp-libvips-linux-s390x": "1.3.3",
--        "@img/sharp-libvips-linux-x64": "1.3.3",
--        "@img/sharp-libvips-linuxmusl-arm64": "1.3.3",
--        "@img/sharp-libvips-linuxmusl-x64": "1.3.3",
--        "@img/sharp-linux-arm": "0.35.4",
--        "@img/sharp-linux-arm64": "0.35.4",
--        "@img/sharp-linux-ppc64": "0.35.4",
--        "@img/sharp-linux-riscv64": "0.35.4",
--        "@img/sharp-linux-s390x": "0.35.4",
--        "@img/sharp-linux-x64": "0.35.4",
--        "@img/sharp-linuxmusl-arm64": "0.35.4",
--        "@img/sharp-linuxmusl-x64": "0.35.4",
--        "@img/sharp-webcontainers-wasm32": "0.35.4",
--        "@img/sharp-win32-arm64": "0.35.4",
--        "@img/sharp-win32-ia32": "0.35.4",
--        "@img/sharp-win32-x64": "0.35.4"
-+        "@img/sharp-darwin-arm64": "0.35.5",
-+        "@img/sharp-darwin-x64": "0.35.5",
-+        "@img/sharp-freebsd-wasm32": "0.35.5",
-+        "@img/sharp-libvips-darwin-arm64": "1.3.4",
-+        "@img/sharp-libvips-darwin-x64": "1.3.4",
-+        "@img/sharp-libvips-linux-arm": "1.3.4",
-+        "@img/sharp-libvips-linux-arm64": "1.3.4",
-+        "@img/sharp-libvips-linux-ppc64": "1.3.4",
-+        "@img/sharp-libvips-linux-riscv64": "1.3.4",
-+        "@img/sharp-libvips-linux-s390x": "1.3.4",
-+        "@img/sharp-libvips-linux-x64": "1.3.4",
-+        "@img/sharp-libvips-linuxmusl-arm64": "1.3.4",
-+        "@img/sharp-libvips-linuxmusl-x64": "1.3.4",
-+        "@img/sharp-linux-arm": "0.35.5",
-+        "@img/sharp-linux-arm64": "0.35.5",
-+        "@img/sharp-linux-ppc64": "0.35.5",
-+        "@img/sharp-linux-riscv64": "0.35.5",
-+        "@img/sharp-linux-s390x": "0.35.5",
-+        "@img/sharp-linux-x64": "0.35.5",
-+        "@img/sharp-linuxmusl-arm64": "0.35.5",
-+        "@img/sharp-linuxmusl-x64": "0.35.5",
-+        "@img/sharp-webcontainers-wasm32": "0.35.5",
-+        "@img/sharp-win32-arm64": "0.35.5",
-+        "@img/sharp-win32-ia32": "0.35.5",
-+        "@img/sharp-win32-x64": "0.35.5"
-       },
-       "peerDependenciesMeta": {
-         "@types/node": {
-@@ -12575,6 +12136,7 @@
-       "version": "2.0.0",
-       "resolved": "https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz",
-       "integrity": "sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA==",
-+      "dev": true,
-       "license": "MIT",
-       "dependencies": {
-         "shebang-regex": "^3.0.0"
-@@ -12587,6 +12149,7 @@
-       "version": "3.0.0",
-       "resolved": "https://registry.npmjs.org/shebang-regex/-/shebang-regex-3.0.0.tgz",
-       "integrity": "sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==",
-+      "dev": true,
-       "license": "MIT",
-       "engines": {
-         "node": ">=8"
-@@ -12675,9 +12238,9 @@
-       "license": "ISC"
-     },
-     "node_modules/source-map-js": {
--      "version": "1.2.1",
--      "resolved": "https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.1.tgz",
--      "integrity": "sha512-UXWMKhLOwVKb728IUtQPXxfYU+usdybtUrK/8uGE8CQMvrhOpwvzDBwj0QhSL7MQc7vIsISBG8VQ8+IDQxpfQA==",
-+      "version": "1.2.2",
-+      "resolved": "https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.2.tgz",
-+      "integrity": "sha512-KGj/8Y43x35aZVDtt+J4mK1hoLGHULMYfSkODJNQjNDC3oW1PqPoxMwo0pLUsWM/UEGzON/NxeHywEfNXNP3Vw==",
-       "license": "BSD-3-Clause",
-       "engines": {
-         "node": ">=0.10.0"
-@@ -13307,9 +12870,9 @@
-       "license": "MIT"
-     },
-     "node_modules/undici": {
--      "version": "8.11.0",
--      "resolved": "https://registry.npmjs.org/undici/-/undici-8.11.0.tgz",
--      "integrity": "sha512-AdzuGcAkzhbha3GgCSoUBx2P0quwym6qdFNCQz/fDGZc8w9XJ741wHUbt2kTmfPz+ZIOMkySFkiY7RXmiDDC8w==",
-+      "version": "8.12.3",
-+      "resolved": "https://registry.npmjs.org/undici/-/undici-8.12.3.tgz",
-+      "integrity": "sha512-+fdndUTwBP86cVjihTp21hZHo7d6oj1c/47XPA3lL8mM0XHs+C4EkcjmgRsFnFk2f/UONGDy9ItBItmXsLOQHw==",
-       "license": "MIT",
-       "engines": {
-         "node": ">=22.19.0"
-@@ -13480,9 +13043,9 @@
+@@ -11091,19 +10994,6 @@
+         }
        }
      },
-     "node_modules/update-browserslist-db": {
--      "version": "1.3.1",
--      "resolved": "https://registry.npmjs.org/update-browserslist-db/-/update-browserslist-db-1.3.1.tgz",
--      "integrity": "sha512-ZZ61DsRsOnakl74HAmp3oSN4aXUmEWXf+i/yv0h7tIBfICc3VdrFErQKUUKPgu3AMsTUMbcongALEN4l6GSUrQ==",
-+      "version": "1.4.0",
-+      "resolved": "https://registry.npmjs.org/update-browserslist-db/-/update-browserslist-db-1.4.0.tgz",
-+      "integrity": "sha512-WPJuOnjI9FWDct4fB+ej4Mz8opLaw5CDcZ2t44tFZ0vIQVYWzBhWR3mkixuUj/A7+vY4V9+ApOZ2YYLwdgq46w==",
-       "dev": true,
-       "funding": [
-         {
-@@ -13615,6 +13178,7 @@
-       "version": "2.0.2",
-       "resolved": "https://registry.npmjs.org/which/-/which-2.0.2.tgz",
-       "integrity": "sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==",
-+      "dev": true,
-       "license": "ISC",
-       "dependencies": {
-         "isexe": "^2.0.0"
-@@ -13726,9 +13290,9 @@
+-    "node_modules/sharp/node_modules/semver": {
+-      "version": "7.8.6",
+-      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
+-      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
+-      "license": "ISC",
+-      "optional": true,
+-      "bin": {
+-        "semver": "bin/semver.js"
+-      },
+-      "engines": {
+-        "node": ">=10"
+-      }
+-    },
+     "node_modules/shebang-command": {
+       "version": "2.0.0",
+       "resolved": "https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz",
+@@ -12259,9 +12149,9 @@
        }
      },
      "node_modules/ws": {
--      "version": "8.22.0",
--      "resolved": "https://registry.npmjs.org/ws/-/ws-8.22.0.tgz",
--      "integrity": "sha512-Ydggc987+RO0AnWtZ/7Wq9FtNvcrL1b/RO0ud9mWjUPgDrsAAwQSF51sm2hm1XofbU/4jkpGEsLFsZZxU+1DOg==",
+-      "version": "8.23.0",
+-      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.0.tgz",
+-      "integrity": "sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==",
 +      "version": "8.23.1",
 +      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.1.tgz",
 +      "integrity": "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==",
        "license": "MIT",
        "engines": {
          "node": ">=10.0.0"
-@@ -13777,9 +13341,9 @@
-       }
-     },
-     "node_modules/zod": {
--      "version": "4.3.6",
--      "resolved": "https://registry.npmjs.org/zod/-/zod-4.3.6.tgz",
--      "integrity": "sha512-rftlrkhHZOcjDwkGlnUtZZkvaPHCsDATp4pGpuOOMDaTdDDXF91wuVDJoWoPsKX/3YPQ5fHuF3STjcYyKr+Qhg==",
-+      "version": "4.6.7",
-+      "resolved": "https://registry.npmjs.org/zod/-/zod-4.6.7.tgz",
-+      "integrity": "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==",
-       "devOptional": true,
-       "license": "MIT",
-       "funding": {
 diff --git a/package.json b/package.json
-index e1e903c..3d80c10 100644
+index fa7c547..e6ef2b1 100644
 --- a/package.json
 +++ b/package.json
-@@ -48,20 +48,21 @@
-     "release": "npm version patch --no-git-tag-version && npm run build && npm publish --access public"
-   },
-   "dependencies": {
--    "@earendil-works/pi-agent-core": "1.0.0",
--    "@earendil-works/pi-ai": "1.0.0",
--    "@earendil-works/pi-coding-agent": "1.0.0",
--    "@earendil-works/pi-tui": "1.0.0",
-+    "@earendil-works/pi-agent-core": "1.4.0",
-+    "@earendil-works/pi-ai": "1.4.0",
-+    "@earendil-works/pi-coding-agent": "1.4.0",
-+    "@earendil-works/pi-tui": "1.4.0",
-     "@xterm/addon-fit": "0.11.0",
-     "@xterm/xterm": "6.0.0",
--    "js-yaml": "^5.2.3",
--    "next": "16.3.6",
-+    "brace-expansion": "5.0.12",
-+    "js-yaml": "5.4.1",
-+    "next": "16.4.6",
+@@ -64,11 +64,11 @@
+     "js-yaml": "^5.2.3",
+     "next": "16.5.1",
      "node-pty": "1.2.0-beta.15",
+-    "parse5": "^7.3.0",
++    "parse5": "8.1.1",
      "proper-lockfile": "4.1.2",
-     "react": "^19.2.4",
-     "react-dom": "^19.2.4",
+     "react": "^19.3.1",
+     "react-dom": "^19.3.1",
 -    "semver": "7.8.5",
--    "undici": "8.11.0",
 +    "semver": "7.8.6",
-+    "undici": "8.12.3",
+     "typebox": "1.3.27",
+     "undici": "8.12.4",
      "web-push": "^3.6.7"
-   },
-   "devDependencies": {
-@@ -77,7 +78,7 @@
-     "@types/web-push": "^3.6.4",
-     "ansi_up": "^6.0.6",
-     "eslint": "^9",
--    "eslint-config-next": "16.3.6",
-+    "eslint-config-next": "16.4.6",
-     "jiti": "^2.7.0",
-     "katex": "^0.16.47",
-     "mammoth": "^1.12.0",
-@@ -94,5 +95,22 @@
-     "remark-math": "^6.0.0",
-     "tailwindcss": "^4.2.2",
+@@ -106,6 +106,16 @@
      "typescript": "^5"
-+  },
-+  "overrides": {
-+    "source-map-js": "1.2.2",
-+    "sharp": "0.35.5",
-+    "minimatch@10": {
-+      "brace-expansion": "5.0.12"
+   },
+   "overrides": {
+-    "katex": "$katex"
++    "katex": "$katex",
++    "parse5": "$parse5",
++    "semver@6": "6.3.2",
++    "@earendil-works/pi-coding-agent": {
++      "semver": "7.8.6"
 +    },
-+    "@earendil-works/pi-coding-agent@1.4.0": {
-+      "cross-spawn": "7.1.2",
-+      "minimatch": "11.0.10",
-+      "semver": "7.8.6",
-+      "undici": "8.12.3"
-+    },
-+    "@google/genai": {
-+      "ws": "8.23.1"
-+    },
-+    "zod": "4.6.7"
++    "dompurify": "3.5.1",
++    "ws": "8.23.1",
++    "es-toolkit": "1.53.1",
++    "hast-util-raw": "9.2.2",
++    "hast-util-from-html": "2.1.0"
    }
  }
 diff --git a/proxy.ts b/proxy.ts
-index 1977e56..2e489f4 100644
+index cc06cfe..3bf9bb2 100644
 --- a/proxy.ts
 +++ b/proxy.ts
-@@ -34,9 +34,9 @@ export function proxy(request: NextRequest) {
+@@ -80,9 +80,9 @@ function routeRequest(request: NextRequest): NextResponse {
  
    if (!isTrustedRequest) {
      if (!isApiRequest) {
@@ -6008,7 +4647,7 @@ index 1977e56..2e489f4 100644
    }
  
    const password = process.env.PI_WEB_PASSWORD;
-@@ -71,7 +71,7 @@ export function proxy(request: NextRequest) {
+@@ -117,7 +117,7 @@ function routeRequest(request: NextRequest): NextResponse {
    if (!authenticated) {
      if (!isApiRequest) {
        const loginUrl = new URL("/login", request.url);
@@ -6017,7 +4656,7 @@ index 1977e56..2e489f4 100644
          loginUrl.searchParams.set("next", `${request.nextUrl.pathname}${request.nextUrl.search}`);
        }
        return NextResponse.redirect(loginUrl);
-@@ -88,4 +88,4 @@ export function proxy(request: NextRequest) {
+@@ -136,4 +136,4 @@ function routeRequest(request: NextRequest): NextResponse {
    return NextResponse.next();
  }
  
