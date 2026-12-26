@@ -1,5 +1,13 @@
 > 本檔彙整歷次驗收紀錄；文中的「測試主機 A～E」是匿名代號，各指一台測試用主機，不對應任何公開服務或可連線的主機。
 
+# Pi SDK 改為主機提供的 peer（0.1.34-antigravity.0）
+
+Pi SDK 1.11（Pi Web 0.25.0）的 `DefaultResourceLoader` 在擴充套件的 `dependencies` 看到主機提供的套件就發出警告，Pi Web 每個新對話都把它顯示成 toast。`@earendil-works/pi-coding-agent` 改成只寫在 `peerDependencies`（`"*"`）與 `devDependencies`；`src/supervisor.mjs` 只在查 Pi 套件登記時才載入 SDK：先用擴充套件交給它的主機 SDK（`extensions/index.ts` 的 import 由 Pi 的擴充載入器解析到主機的 SDK），再試一般 import，都沒有時依序看 `PI_PASEO_SDK_ROOT`（主機啟動 supervisor 時，從它實際載入的 SDK 取得）與 `npm root -g`（`src/host-sdk.mjs`），否則回報 `PI_SDK_UNAVAILABLE`。注意：拿掉靜態 import 後，Pi 1.11 的 jiti 會直接用 Node 原生載入 `src/supervisor.mjs`，其中的動態 `import()` 不經過載入器的 alias，所以主機 SDK 要由擴充套件交過去。`bin/repair-sdk-dependency.mjs` 只修補插件自己 `node_modules` 內的 SDK 副本。
+
+- 單元測試：`tests/host-sdk.test.mjs`（沒有任何 SDK、`npm root -g` 指向空目錄、PATH 只有 node／npm／flock／ps 時，postinstall、status、health、diagnose 照常；supervisor 回 `PI_SDK_UNAVAILABLE`；`PI_PASEO_SDK_ROOT` 與全域安裝可用），`tests/lifecycle.test.mjs`（主機啟動 supervisor 時傳入 SDK 位置、沒有 SDK 時 postinstall 完成且不改使用者的開關），`tests/sdk-dependency.test.mjs`（上層主機 SDK、連到主機的 `node_modules`、連結的 SDK 目錄一律不改寫，逐檔比對）。
+- `scripts/verify-package-install.mjs`：打包後分三種安裝核對：Pi 的 `--legacy-peer-deps` 安裝（沒有 SDK）、裝在已有 SDK 的主機底下（postinstall 前後 SDK 目錄雜湊相同；舊版修補器在這一步失敗 `HOST_SDK_MODIFIED`）、`npm ci --include=dev` 的自有副本（巢狀套件安全修補照舊核對）。
+- Pi SDK 1.11 載入器實測：0 筆警告、5 個工具；本機與 CI 紀錄見 PR 說明。
+
 # Pi Web 0.25.0 主機整合層（0.1.33-antigravity.0）
 
 `host/adapter.patch` 以 Pi Web 0.25.0（`167d493f94a52682f70fe63bbc918cd8792886b7`）重做。Pi SDK 1.11.0 沒有 `npm-shrinkwrap.json`，宣告精確的 `semver` 7.8.5；主機鎖檔的根層 7.8.6 加上 overrides，讓 SDK 直接載入根層副本，`scripts/host-semver.test.mjs` 改為核對 SDK 1.11.0 實際載入的位置與版本（若日後鎖檔又出現私有副本，仍須是同一份 7.8.6）。`bin/repair-sdk-dependency.mjs` 保留：主機若沿用 7.8.5 的舊鎖，仍由它補上私有副本。`scripts/production-json-http-regression.mjs` 的探測 route 改用 `NextResponse.json()`，`lib/json-response` 已由上游 c7be0e0a 移除；驗證項目不變（Next 正式伺服器只壓一層 gzip、identity 不壓縮）。本機驗證紀錄見 PR 說明。
