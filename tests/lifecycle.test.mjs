@@ -22,11 +22,12 @@ function deferred() {
   return { promise, resolve };
 }
 
-function fixture(t, { clock } = {}) {
+function fixture(t, { clock, sdk = true, npmRoot = null, hostSdkDir = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-paseo-lifecycle-'));
   const loc = { home: path.join(dir, 'home'), agentDir: path.join(dir, 'agent'), stateDir: path.join(dir, 'state') };
   for (const p of Object.values(loc)) fs.mkdirSync(p, { recursive: true });
   const calls = [];
+  const spawned = [];
   const processes = new Map();
   const signals = new EventEmitter();
   let nextPid = 4100;
@@ -74,7 +75,15 @@ function fixture(t, { clock } = {}) {
     const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: absolute + '.ts' }).outputText;
     const localRequire = spec => {
       if (spec === 'node:fs') return fakeFs;
-      if (spec === 'node:child_process') return { spawn: (_command, argv) => {
+      if (spec === 'node:child_process') return { spawn: (_command, argv, options) => {
+        if (path.basename(_command) === 'npm') {
+          // `npm root -g`: the global prefix this fixture was given, or a failing npm.
+          calls.push(['npm', ...argv]);
+          const child = Object.assign(new EventEmitter(), { stdout: Object.assign(new EventEmitter(), { setEncoding() {} }), kill() {} });
+          queueMicrotask(() => { if (npmRoot) child.stdout.emit('data', npmRoot + '\n'); child.emit('close', npmRoot ? 0 : 1); });
+          return child;
+        }
+        spawned.push({ argv, env: options?.env });
         const pid = ++nextPid;
         processes.set(pid, { identity: 'birth-' + pid, argv: [process.execPath, ...argv] });
         calls.push(['spawn', pid]);
@@ -82,7 +91,14 @@ function fixture(t, { clock } = {}) {
         queueMicrotask(() => child.emit('spawn'));
         return child;
       } };
-      if (spec === '@earendil-works/pi-coding-agent') return { DefaultPackageManager, SettingsManager };
+      if (spec === '@earendil-works/pi-coding-agent') {
+        // Pi's extension loader maps the extension's own import to the host's SDK (jiti alias); the supervisor's dynamic
+        // import resolves from the package, like Node does.
+        if (sdk || absolute.endsWith('extensions/index.ts')) return { DefaultPackageManager, SettingsManager, ...(hostSdkDir ? { getPackageDir: () => hostSdkDir } : {}) };
+        throw Object.assign(new Error("Cannot find module '@earendil-works/pi-coding-agent'"), { code: 'MODULE_NOT_FOUND' });
+      }
+      // An SDK the supervisor found outside this package: the same Pi implementation, marked with where it came from.
+      if (spec.startsWith('file:')) return { DefaultPackageManager, SettingsManager, loadedFrom: fileURLToPath(spec) };
       if (spec.endsWith('/runtime.mjs')) return runtime;
       if (spec.endsWith('/state.mjs')) return { ...load('src/state.mjs'), locations: () => loc, processIdentity: pid => pid === fakeProcess.pid ? 'self' : processes.get(pid)?.identity ?? null };
       if (spec.startsWith('.')) return load(path.relative(root, path.resolve(path.dirname(absolute), spec)));
@@ -100,21 +116,22 @@ function fixture(t, { clock } = {}) {
     return pid;
   }
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return { loc, calls, processes, signals, runtime, write, packages, owned, load, fakeProcess, fakeFs, setSignalHandler: fn => { onSignal = fn; } };
+  return { loc, dir, calls, spawned, processes, signals, runtime, write, packages, owned, load, fakeProcess, fakeFs, setSignalHandler: fn => { onSignal = fn; } };
 }
 
 const enabledPackages = [{ source: root, installedPath: root, disabled: false, scope: 'global' }];
 
-async function postinstallCli(f) {
+async function postinstallCli(f, action = 'postinstall') {
   const source = fs.readFileSync(path.join(root, 'bin/cli.mjs'), 'utf8')
     .replace(/^#!.*\r?\n/, '')
     .replace(/^import .*;\r?\n/gm, '')
     .replace("await import('./install-host.mjs')", 'await installerImport()');
   let output = '', errors = '';
-  const cliProcess = { argv: ['node', 'cli.mjs', 'postinstall'], env: {},
+  const cliProcess = { argv: ['node', 'cli.mjs', action], env: {}, exit: code => { cliProcess.exitCode = code; },
     stdout: { write: text => { output += text; } }, stderr: { write: text => { errors += text; } } };
   await vm.runInNewContext(`(async()=>{${source}\n})()`, {
     runtime: f.runtime, host: f.load('src/host-api.mjs'), process: cliProcess,repairSdkDependency:()=>({skipped:true}),
+    supervise: f.load('src/supervisor.mjs').supervise, startSupervisor: f.load('src/supervisor.mjs').startSupervisor,
     installerImport: async () => ({ installHost: async () => ({ restartRequired: true }) }),
   });
   return { output, errors, exitCode: cliProcess.exitCode };
@@ -179,7 +196,7 @@ test('a stopped package stays stopped on session_start and discovery has no life
   assert.equal(f.calls.some(c => c[0] === 'spawn'), false);
 });
 
-test('Git installation paths decide enabled/disabled state without stale registration fallback', t => {
+test('Git installation paths decide enabled/disabled state without stale registration fallback', async t => {
   const f = fixture(t);
   const source = 'git:github.com/example/renamed-remote@main';
   const installed = path.join(f.loc.agentDir, 'git/github.com/example/renamed-remote');
@@ -187,17 +204,17 @@ test('Git installation paths decide enabled/disabled state without stale registr
   fs.symlinkSync(root, installed, 'dir');
   const supervisor = f.load('src/supervisor.mjs');
   f.packages([source]);
-  assert.equal(supervisor.packageEnabled(f.loc), true);
+  assert.equal(await supervisor.packageEnabled(f.loc), true);
   f.write('host-registration', { enabled: true, packageRoot: root, cwd: f.loc.home });
   f.packages([{ source, extensions: [] }]);
-  assert.equal(supervisor.packageEnabled(f.loc), false);
+  assert.equal(await supervisor.packageEnabled(f.loc), false);
   f.packages([]);
-  assert.equal(supervisor.packageEnabled(f.loc), false);
+  assert.equal(await supervisor.packageEnabled(f.loc), false);
   f.packages(['git:github.com/example/@woowtech/pi-paseo-impostor']);
-  assert.equal(supervisor.packageEnabled(f.loc), false);
+  assert.equal(await supervisor.packageEnabled(f.loc), false);
 });
 
-test('local and npm installed paths remain supported, including extension disable filters', t => {
+test('local and npm installed paths remain supported, including extension disable filters', async t => {
   const f = fixture(t);
   const supervisor = f.load('src/supervisor.mjs');
   for (const source of [root, path.relative(f.loc.agentDir, root), 'npm:@woowtech/pi-paseo@0.1.0']) {
@@ -207,9 +224,9 @@ test('local and npm installed paths remain supported, including extension disabl
       fs.symlinkSync(root, installed, 'dir');
     }
     f.packages([source]);
-    assert.equal(supervisor.packageEnabled(f.loc), true, source);
+    assert.equal(await supervisor.packageEnabled(f.loc), true, source);
     f.packages([{ source, extensions: [] }]);
-    assert.equal(supervisor.packageEnabled(f.loc), false, source);
+    assert.equal(await supervisor.packageEnabled(f.loc), false, source);
   }
 });
 
@@ -532,7 +549,7 @@ test('a PID reused while stopping is never signaled again or waited on as the or
   assert.deepEqual(f.calls.map(c => c[0]), ['signal']);
 });
 
-test('project Git settings resolve through Pi installedPath using the recorded cwd', t => {
+test('project Git settings resolve through Pi installedPath using the recorded cwd', async t => {
   const f = fixture(t);
   const source = 'git:github.com/example/project-remote';
   const installed = path.join(f.loc.home, '.pi/git/github.com/example/project-remote');
@@ -541,9 +558,9 @@ test('project Git settings resolve through Pi installedPath using the recorded c
   const file = path.join(f.loc.home, '.pi/settings.json');
   f.write('host-registration', { enabled: true, packageRoot: root, cwd: f.loc.home });
   fs.writeFileSync(file, JSON.stringify({ packages: [source] }));
-  assert.equal(f.load('src/supervisor.mjs').packageEnabled(f.loc), true);
+  assert.equal(await f.load('src/supervisor.mjs').packageEnabled(f.loc), true);
   fs.writeFileSync(file, JSON.stringify({ packages: [{ source, extensions: [] }] }));
-  assert.equal(f.load('src/supervisor.mjs').packageEnabled(f.loc), false);
+  assert.equal(await f.load('src/supervisor.mjs').packageEnabled(f.loc), false);
 });
 
 test('supervisor startup refuses a symlinked log before spawning', async t => {
@@ -801,7 +818,7 @@ test('#29: a 0.11.2-era host that never enabled Paseo stays off through the upgr
   f.write('host-registration', { enabled: true, packageRoot: root, cwd: f.loc.home });
   f.write('state', { version: 1, phase: 'disabled', desiredEnabled: false, installedVersion: '0.11.2' });
   const supervisor = f.load('src/supervisor.mjs');
-  assert.equal(supervisor.packageEnabled(f.loc), false, 'a supervisor that starts first reads the off');
+  assert.equal(await supervisor.packageEnabled(f.loc), false, 'a supervisor that starts first reads the off');
   const result = await postinstallCli(f);
   assert.equal(result.errors, '');
   assert.equal(JSON.parse(result.output).lifecycle.phase, 'disabled');
@@ -814,7 +831,7 @@ test('#29: a 0.11.2-era host that never enabled Paseo stays off through the upgr
   assert.equal(f.calls.filter(row => row[0] === 'spawn').length, 1);
   const registration = JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'host-registration.json')));
   assert.deepEqual([registration.enabled, registration.legacyOffResolved], [true, true], 'an explicit enable replaces the legacy off');
-  assert.equal(supervisor.packageEnabled(f.loc), true, 'so the supervisor it started keeps running before activation updates the state');
+  assert.equal(await supervisor.packageEnabled(f.loc), true, 'so the supervisor it started keeps running before activation updates the state');
 });
 
 test('#29: an enabled 0.11.2-era host, and an off recorded by a newer release, start on boot as before', async t => {
@@ -846,11 +863,11 @@ test('pi1 2026-12-23: start after a stop on a host whose state.json still holds 
   assert.equal(f.calls.filter(row => row[0] === 'spawn').length, 1, 'a supervisor was started');
   const registration = JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'host-registration.json')));
   assert.deepEqual([registration.enabled, registration.legacyOffResolved], [true, true]);
-  assert.equal(supervisor.packageEnabled(f.loc), true, 'the started supervisor does not read the old off and exit');
+  assert.equal(await supervisor.packageEnabled(f.loc), true, 'the started supervisor does not read the old off and exit');
   // The next boot keeps it on.
   await host.restore();
   assert.equal(JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'host-registration.json'))).enabled, true);
-  assert.equal(supervisor.packageEnabled(f.loc), true);
+  assert.equal(await supervisor.packageEnabled(f.loc), true);
 });
 
 test('pi1 2026-12-23: stop then start from the settings page on a 0.11.2-era host ends with Paseo starting', async t => {
@@ -862,16 +879,16 @@ test('pi1 2026-12-23: stop then start from the settings page on a 0.11.2-era hos
   const host = f.load('src/host-api.mjs'), supervisor = f.load('src/supervisor.mjs');
   const registration = () => JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'host-registration.json')));
   assert.equal((await host.lifecycle({ action: 'stop' })).phase, 'disabled');
-  assert.equal(supervisor.packageEnabled(f.loc), false, 'the stop is an off');
+  assert.equal(await supervisor.packageEnabled(f.loc), false, 'the stop is an off');
   assert.equal((await host.lifecycle({ action: 'enable', cwd: f.loc.home })).phase, 'starting');
   assert.equal(f.calls.filter(row => row[0] === 'spawn').length, 1);
   assert.deepEqual([registration().enabled, registration().legacyOffResolved], [true, true]);
-  assert.equal(supervisor.packageEnabled(f.loc), true);
+  assert.equal(await supervisor.packageEnabled(f.loc), true);
   // Another stop and start keeps working, and a boot keeps it on.
   assert.equal((await host.lifecycle({ action: 'stop' })).phase, 'disabled');
   assert.equal((await host.lifecycle({ action: 'enable' })).phase, 'starting');
   assert.equal((await host.restore()).phase, 'starting');
-  assert.equal(supervisor.packageEnabled(f.loc), true);
+  assert.equal(await supervisor.packageEnabled(f.loc), true);
 });
 
 test('#29 kept: a stop, or an enable that Pi\'s package settings refuse, does not resolve the 0.11.2-era off', async t => {
@@ -899,8 +916,95 @@ test('#29: an explicit enable on a 0.11.2-era host that never booted this releas
   assert.equal(enabled.phase, 'starting');
   assert.equal(f.calls.filter(row => row[0] === 'spawn').length, 1);
   assert.equal(JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'host-registration.json'))).legacyOffResolved, true);
-  assert.equal(f.load('src/supervisor.mjs').packageEnabled(f.loc), true);
+  assert.equal(await f.load('src/supervisor.mjs').packageEnabled(f.loc), true);
   // A later boot keeps the resolution: the old state no longer decides anything.
   await host.restore();
   assert.equal(JSON.parse(fs.readFileSync(path.join(f.loc.stateDir, 'host-registration.json'))).enabled, true);
 });
+
+// 0.1.30: the Pi SDK is a peer dependency the host provides. `pi install` adds no copy beside the package.
+const sdkDir = path.dirname(piRoot);
+const sdkEntry = path.join(sdkDir, 'dist/index.js');
+function linkSdk(dir) {
+  fs.mkdirSync(path.join(dir, '@earendil-works'), { recursive: true });
+  fs.symlinkSync(sdkDir, path.join(dir, '@earendil-works/pi-coding-agent'), 'dir');
+  return path.join(dir, '@earendil-works/pi-coding-agent');
+}
+
+test('0.1.30: the SDK the host loaded the extension with starts the supervisor and reaches it as PI_PASEO_SDK_ROOT', async t => {
+  const f = fixture(t, { sdk: false, hostSdkDir: sdkDir });
+  f.packages([root]);
+  f.write('host-registration', { enabled: true, packageRoot: root, cwd: f.loc.home });
+  let sessionStart;
+  f.load('extensions/index.ts').default({ registerCommand() {}, registerTool() {}, sendMessage() {}, on: (_name, handler) => { sessionStart = handler; } });
+  await sessionStart({}, { cwd: f.loc.home, ui: { setStatus() {} } });
+  assert.equal(f.spawned.length, 1);
+  assert.equal(f.spawned[0].env.PI_PASEO_SDK_ROOT, sdkDir);
+  assert.equal(f.spawned[0].env.HOME, f.loc.home, 'the rest of the environment is passed on');
+  assert.equal(f.calls.some(row => row[0] === 'npm'), false);
+});
+
+test('0.1.30: a host SDK without a package directory (a compiled pi binary) is used in process but not passed on', async t => {
+  const f = fixture(t, { sdk: false });
+  f.packages([root]);
+  f.write('host-registration', { enabled: true, packageRoot: root, cwd: f.loc.home });
+  const supervisor = f.load('src/supervisor.mjs');
+  supervisor.useHostSdk({ DefaultPackageManager, SettingsManager, getPackageDir: () => path.dirname(process.execPath) });
+  assert.equal((await supervisor.startSupervisor()).running, true);
+  assert.equal(Object.hasOwn(f.spawned[0].env, 'PI_PASEO_SDK_ROOT'), false);
+});
+
+test('0.1.30: a supervisor with no SDK of its own loads the one in PI_PASEO_SDK_ROOT', async t => {
+  const f = fixture(t, { sdk: false });
+  f.packages([root]);
+  f.write('host-registration', { enabled: true, packageRoot: root, cwd: f.loc.home });
+  f.fakeProcess.env.PI_PASEO_SDK_ROOT = sdkDir;
+  const supervisor = f.load('src/supervisor.mjs');
+  assert.equal((await supervisor.piSdk()).loadedFrom, sdkEntry);
+  assert.equal(await supervisor.packageEnabled(f.loc), true);
+  assert.equal(f.calls.some(row => row[0] === 'npm'), false);
+});
+
+test('0.1.30: without a host SDK, the running program\'s SDK and then the pi CLI\'s global installation are used', async t => {
+  const f = fixture(t, { sdk: false });
+  const program = path.join(f.dir, 'pi-web');
+  const nested = linkSdk(path.join(program, 'node_modules'));
+  fs.mkdirSync(path.join(program, 'bin'));
+  fs.writeFileSync(path.join(program, 'bin/server.js'), '');
+  f.fakeProcess.argv = [process.execPath, path.join(program, 'bin/server.js')];
+  // A PI_PASEO_SDK_ROOT that is not a Pi SDK is passed over.
+  f.fakeProcess.env.PI_PASEO_SDK_ROOT = f.loc.home;
+  assert.equal((await f.load('src/supervisor.mjs').piSdk()).loadedFrom, path.join(nested, 'dist/index.js'));
+  assert.equal(f.calls.some(row => row[0] === 'npm'), false);
+
+  const globalModules = path.join(f.dir, 'prefix/lib/node_modules');
+  const g = fixture(t, { sdk: false, npmRoot: globalModules });
+  const global = linkSdk(globalModules);
+  assert.equal((await g.load('src/supervisor.mjs').piSdk()).loadedFrom, path.join(global, 'dist/index.js'));
+  assert.deepEqual(g.calls.filter(row => row[0] === 'npm'), [['npm', 'root', '-g']]);
+});
+
+test('0.1.30: with no SDK anywhere, supervise and restore fail with PI_SDK_UNAVAILABLE and change nothing; postinstall still succeeds', async t => {
+  const f = fixture(t, { sdk: false });
+  f.packages([root]);
+  f.write('host-registration', { enabled: true, packageRoot: root, cwd: f.loc.home });
+  const supervisor = f.load('src/supervisor.mjs');
+  await assert.rejects(supervisor.supervise(), error => error.code === 'PI_SDK_UNAVAILABLE');
+  assert.deepEqual(f.calls.filter(row => row[0] !== 'npm'), [], 'no activate, deactivate or spawn');
+  const file = path.join(f.loc.stateDir, 'host-registration.json'), before = fs.readFileSync(file, 'utf8');
+  await assert.rejects(f.load('src/host-api.mjs').lifecycle({ action: 'restore' }), error => error.code === 'PI_SDK_UNAVAILABLE');
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'restore without an answer from Pi keeps the registration');
+
+  const cli = await postinstallCli(f, 'supervise');
+  assert.equal(cli.exitCode, 1);
+  const error = JSON.parse(cli.errors);
+  assert.equal(error.code, 'PI_SDK_UNAVAILABLE');
+  assert.match(error.message, /PI_PASEO_SDK_ROOT/);
+
+  const installed = await postinstallCli(f);
+  assert.equal(installed.exitCode, undefined);
+  assert.equal(installed.errors, '');
+  assert.deepEqual(JSON.parse(installed.output).lifecycle, { phase: 'disabled', code: 'PI_SDK_UNAVAILABLE' });
+  assert.equal(f.calls.some(row => row[0] === 'spawn'), false);
+});
+

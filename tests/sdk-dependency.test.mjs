@@ -78,14 +78,23 @@ test('replaces the private minimatch 10 with the pinned 11.0.10, whose new depen
  assert.deepEqual(repairSdkDependency(f.plugin),{patched:true});
  assert.deepEqual(fs.readdirSync(path.dirname(f.minimatch)).sort(),['brace-expansion','minimatch','undici']);
 });
-test('a minimatch whose dependency the SDK cannot load is not installed until npm hoists it',t=>{
- const f=minimatchFixture(t,{nested:true});
- assert.throws(()=>repairSdkDependency(f.plugin),/SDK_PATCH_DEPENDENCY_UNRESOLVED/);
- assert.equal(versionAt(f.minimatch),'10.2.6');
- assert.deepEqual(fs.readdirSync(path.dirname(f.minimatch)).sort(),['brace-expansion','minimatch','undici']);
+// Every file, link and mode below dir, to show that nothing there changed.
+function snapshot(dir) {
+ return fs.readdirSync(dir,{recursive:true}).map(String).sort().map(name=>{
+  const file=path.join(dir,name),entry=fs.lstatSync(file);
+  return [name,entry.mode,entry.isSymbolicLink()?fs.readlinkSync(file):entry.isFile()?fs.readFileSync(file,'utf8'):null];
+ });
+}
+test('an SDK that npm hoisted beside this package into a consumer is the consumer\'s and is not changed',t=>{
+ // 0.1.29 replaced this SDK's private minimatch once npm had hoisted the new dependency.
+ const f=minimatchFixture(t,{nested:true}),before=snapshot(f.root);
+ assert.deepEqual(repairSdkDependency(f.plugin),{skipped:true});
  fs.renameSync(path.dirname(f.glob),path.join(f.root,'node_modules/@isaacs'));
- assert.deepEqual(repairSdkDependency(f.plugin),{patched:true});
- assert.equal(createRequire(path.join(f.sdk,'package.json'))('minimatch').minimatch('a','a'),true);
+ const hoisted=snapshot(f.root);
+ assert.deepEqual(repairSdkDependency(f.plugin),{skipped:true});
+ assert.deepEqual(snapshot(f.root),hoisted);
+ assert.equal(versionAt(f.minimatch),'10.2.6');assert.equal(versionAt(f.target),'5.0.9');assert.equal(versionAt(f.targetUndici),'8.10.2');
+ assert.notDeepEqual(before,hoisted);
 });
 test('a later Pi with patched minimatch is kept and unknown minimatch versions fail closed',t=>{
  for(const [sdkVersion,error] of [['11.0.9',null],['11.0.11',null],['11.0.3',/SDK_DEPENDENCY_UNSUPPORTED/],['12.0.0',null],['10.2.5',/SDK_DEPENDENCY_UNSUPPORTED/],['11.0.0',/SDK_DEPENDENCY_UNSUPPORTED/]]) {
@@ -146,51 +155,41 @@ function inheritedSemver(t) {
  write(path.join(f.sdk,'dist/utils/version-check.js'),'');
  return {...f,plugin,parent,target,source,scoped};
 }
-test('an SDK inheriting 7.8.5 gets its own copy without changing the consumer',t=>{
- const f=inheritedSemver(t);
- const before=fs.statSync(f.parent).ino;
- repairSdkDependency(f.plugin);
- const sdk=createRequire(path.join(f.sdk,'dist/core/package-manager.js'));
- assert.equal(sdk.resolve('semver'),path.join(f.scoped,'index.js'));
- const checker=createRequire(path.join(f.sdk,'dist/utils/version-check.js'));
- assert.equal(checker.resolve('semver'),sdk.resolve('semver'));
- assert.equal(fs.existsSync(f.target),false);
- assert.equal(sdk('semver/package.json').version,'7.8.6');
- assert.equal(sdk('semver').satisfies('7.8.6','^7.8.6'),true);
- const installed=fs.statSync(f.scoped).ino;
- repairSdkDependency(f.plugin);
- assert.equal(fs.statSync(f.scoped).ino,installed);
- assert.equal(fs.statSync(f.parent).ino,before);
- assert.equal(versionAt(f.parent),'7.8.5');
- assert.equal(createRequire(path.join(f.root,'package.json'))('semver'),'parent');
+test('a consumer\'s SDK that inherits its semver 7.8.5 is not given a copy: nothing outside this package changes',t=>{
+ // 0.1.29 added dist/node_modules/semver to this SDK; since 0.1.30 the SDK is the consumer's.
+ const f=inheritedSemver(t),before=snapshot(f.root);
+ assert.deepEqual(repairSdkDependency(f.plugin),{skipped:true});
+ assert.deepEqual(snapshot(f.root),before);
+ assert.equal(fs.existsSync(f.scoped),false);
+ assert.equal(createRequire(path.join(f.sdk,'dist/core/package-manager.js'))('semver'),'parent');
 });
-test('inherited repair refuses an existing, broken or redirected private target',t=>{
- for(const kind of ['directory','link','dangling','redirected modules']) {
-  const f=inheritedSemver(t);
-  if(kind==='directory')fs.mkdirSync(f.target);
-  else if(kind==='redirected modules') {
-   repairSdkDependency(f.root); // Settle unrelated repairs before moving the directory.
-   const modules=path.dirname(f.target),other=path.join(f.root,'elsewhere');
-   fs.renameSync(modules,other);fs.symlinkSync(other,modules,'dir');
-  } else fs.symlinkSync(kind==='link'?f.parent:f.parent+'.missing',f.target,'dir');
-  assert.throws(()=>repairSdkDependency(f.plugin),/SDK_PATCH_PATH_INVALID/);
-  assert.equal(versionAt(f.parent),'7.8.5');
-  assert.equal(fs.existsSync(path.join(f.root,'elsewhere/semver')),false);
- }
+test('a semver 7.8.5 the owned SDK loads from anywhere but its own node_modules/semver is refused, not replaced',t=>{
+ const f=semverFixture(t,'7.8.6'),other=path.join(f.sdk,'dist/node_modules/semver');
+ repairSdkDependency(f.root); // Settle the unrelated repairs first.
+ write(path.join(other,'package.json'),{name:'semver',version:'7.8.5'});
+ const before=snapshot(f.sdk);
+ assert.throws(()=>repairSdkDependency(f.root),/SDK_PATCH_PATH_INVALID/);
+ assert.deepEqual(snapshot(f.sdk),before);
 });
-test('the scoped fallback rejects a missing importer, occupied slot and redirected dist paths',t=>{
- for(const kind of ['missing','occupied','dist','modules','dangling']) {
-  const f=inheritedSemver(t);
-  const dist=path.join(f.sdk,'dist'),modules=path.dirname(f.scoped),other=path.join(f.root,'outside');
-  if(kind==='missing')fs.unlinkSync(path.join(dist,'core/package-manager.js'));
-  if(kind==='occupied')fs.mkdirSync(f.scoped,{recursive:true});
-  if(kind==='dist'){fs.renameSync(dist,other);fs.symlinkSync(other,dist,'dir');}
-  if(kind==='modules'){fs.mkdirSync(other);fs.symlinkSync(other,modules,'dir');}
-  if(kind==='dangling'){fs.mkdirSync(modules);fs.symlinkSync(other,f.scoped,'dir');}
-  assert.throws(()=>repairSdkDependency(f.plugin),/SDK_PATCH_PATH_INVALID/);
-  assert.equal(versionAt(f.parent),'7.8.5');
-  assert.equal(fs.existsSync(path.join(other,'node_modules/semver')),false);
-  assert.equal(fs.existsSync(path.join(other,'semver')),false);
+test('an SDK reached through a linked node_modules, as Native and the containers link Pi Web\'s, is never changed',t=>{
+ const host=fixture(t),plugin=fs.mkdtempSync(path.join(os.tmpdir(),'pi-paseo-linked-'));t.after(()=>fs.rmSync(plugin,{recursive:true,force:true}));
+ write(path.join(plugin,'package.json'),{name:'@woowtech/pi-paseo',dependencies:{minimatch:'11.0.10',semver:'7.8.6'}});
+ fs.symlinkSync(path.join(host.root,'node_modules'),path.join(plugin,'node_modules'),'dir');
+ const before=snapshot(host.root);
+ assert.deepEqual(repairSdkDependency(plugin),{skipped:true});
+ assert.deepEqual(snapshot(host.root),before);
+ assert.equal(versionAt(host.target),'5.0.9');
+});
+test('an SDK directory, or its scope, that is a link is not this package\'s copy',t=>{
+ for(const kind of ['sdk','scope']) {
+  const host=fixture(t),plugin=fs.mkdtempSync(path.join(os.tmpdir(),'pi-paseo-linked-sdk-'));t.after(()=>fs.rmSync(plugin,{recursive:true,force:true}));
+  write(path.join(plugin,'package.json'),{name:'@woowtech/pi-paseo'});
+  fs.mkdirSync(path.join(plugin,'node_modules',kind==='sdk'?'@earendil-works':''),{recursive:true});
+  if(kind==='sdk')fs.symlinkSync(host.sdk,path.join(plugin,'node_modules/@earendil-works/pi-coding-agent'),'dir');
+  else fs.symlinkSync(path.dirname(host.sdk),path.join(plugin,'node_modules/@earendil-works'),'dir');
+  const before=snapshot(host.root);
+  assert.deepEqual(repairSdkDependency(plugin),{skipped:true},kind);
+  assert.deepEqual(snapshot(host.root),before,kind);
  }
 });
 test('an older Pi Web with its own 7.8.5 pin does not supply a semver repair',t=>{
