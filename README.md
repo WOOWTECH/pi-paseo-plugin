@@ -1,5 +1,12 @@
 # Agent Connect
 
+`0.1.33-antigravity.0` 只換獨立 Pi Web 主機的整合層：`host/adapter.patch` 改以 Pi Web 0.25.0（`167d493f94a52682f70fe63bbc918cd8792886b7`）為基底重做，Paseo runtime、外掛程式與 runtime lock 都不變。
+- 設定 → 插件 → Agent Connect 面板、`/api/plugin-paseo`、`/paseo/setup` 轉址照舊；面板與 `lib/paseo-ui.ts` 等 Paseo 專屬檔改用 Omnigent 組合補丁裡較新的版本（啟動回饋：每秒讀狀態、`startedAt`、`errorCode`），兩份補丁的共用內容逐位元組相同。
+- `/api/plugins` 的輸入驗證與 no-store 疊在 0.25 的新流程上：保留上游的 `removePackage()`（相對路徑的本機套件可以移除）、獨立擴充開關 `enable-extension`／`disable-extension`（#2170，不觸發 Paseo 生命週期）和模型 runtime 失效。
+- 拿掉上游已修的部分：`lib/json-response.*` 與 `app/api/sessions/runtime-route.test.mjs`（上游 c7be0e0a／#1738：Next 16.4.6 起自己壓縮 route 的 JSON）。
+- 主機依賴跟 Pi Web 0.25.0 走：Pi SDK 1.11.0、Next 16.5.1；`semver` 7.8.6、`parse5` 8.1.1 直接依賴，overrides 固定 `dompurify` 3.5.1、`ws` 8.23.1、`es-toolkit` 1.53.1、`hast-util-raw` 9.2.2、`hast-util-from-html` 2.1.0，babel／eslint 的 `semver@6` 固定 6.3.2。`npm audit --audit-level=high` 通過（剩 7 項 moderate，都是 typescript-eslint 開發依賴的 minimatch）。`package.json`／`package-lock.json` 與 Omnigent 組合補丁相同。
+- 容器平台（PaaS k3s、HA add-on、Podman）用自己的 Pi Web 0.12.0 補丁，不套這份 adapter，只核對配對雜湊；換到這一版時要一起更新配對紀錄。
+
 `0.1.32-antigravity.0` 沿用 0.1.31-antigravity.0 的 Paseo 0.18.1（runtime revision 改為 `0.18.1-r1-650ff47586d4`，見最後一項），帶進正式線 0.1.29 的修正：
 - 先在設定頁停止、再按啟動，不會再卡在「啟動中」。0.1.31-antigravity.0 以前，停止後的明確啟用沒有記下 `legacyOffResolved`；主機的 `state.json` 若還留著 0.11.2 時代的關閉，背景 supervisor 就不啟動。#29 的規則照舊。
 - 舊版留下的身分檔（`daemon/.pi-paseo-owner.json`、`runtime.lock`、`daemon-instance.private.json`）只多了群組權限（例如 0660）時，在原檔改回 0600，不再永遠回報 `DAEMON_IDENTITY_UNSAFE`。其他人可讀或可寫、別人的檔案、硬連結、目錄不是本人 0700 時仍然拒絕。
@@ -96,7 +103,7 @@ Pi Agent / Pi Web 插件，管理共用 Paseo 執行環境，沿用 Claude Code�
 
 - Node.js 22.19.0+、npm、git。Linux（包含 Windows 既有 WSL2、Ubuntu、k3s/PaaS、HA add-on）需要 util-linux `flock`，以及 procps 的 `ps`（Paseo 0.17.4 停止與啟動時用它確認終端機程序已結束；缺少的後果見上方「終端機 worker 與 `ps`」）；macOS 使用 Node SQLite 交易鎖。原生 Windows 不在本次範圍。各平台的真實部署與 provider 驗收須分別記錄，不能由來源測試推定通過。
 - Pi `@earendil-works/pi-coding-agent` 1.0.0+。
-- Pi Web 0.10.0，整合層固定基底 commit `6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068`。
+- Pi Web 0.25.0，整合層固定基底 commit `167d493f94a52682f70fe63bbc918cd8792886b7`（0.1.32-antigravity.0 以前是 0.10.0 `6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068`）。
 - Paseo `@getpaseo/cli` 0.17.4（managed runtime revision `0.17.4-r2-a651f42711da`，內建 Better Paseo 1.7.0），使用發行包內固定的修補依賴 lockfile，下載至持久 HOME 的獨立版本目錄。0.1.18–0.1.23 安裝的 `0.11.2-r4-4cf9d40940bf` 等 0.11.2 版本目錄只保留給升級前仍在執行的 daemon 停止使用。
 - 登入在執行 Pi Web 的同一使用者 HOME。插件沿用現有 provider CLI；缺少時下載固定版本到插件的獨立目錄。既有帳號資料用於官方 CLI 登入。
 

@@ -1,6 +1,6 @@
 {
   "name": "@woowtech/pi-paseo",
-  "version": "0.1.32-antigravity.0",
+  "version": "0.1.33-antigravity.0",
   "description": "Agent Connect for Pi Agent / Pi Web with Claude Code, Codex, Pi and Antigravity diagnostics.",
   "type": "module",
   "license": "MIT",
