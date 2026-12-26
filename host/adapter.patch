@@ -2661,10 +2661,10 @@ index 0000000..342a54b
 +}
 diff --git a/e2e/paseo-mobile-scroll.mjs b/e2e/paseo-mobile-scroll.mjs
 new file mode 100644
-index 0000000..1b34a38
+index 0000000..d3b15c3
 --- /dev/null
 +++ b/e2e/paseo-mobile-scroll.mjs
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,112 @@
 +import assert from 'node:assert/strict';
 +import {chromium} from 'playwright';
 +
@@ -2712,6 +2712,13 @@ index 0000000..1b34a38
 +      await page.goto(target.href,{waitUntil:'domcontentloaded'});
 +      assert.equal(new URL(page.url()).searchParams.get('settings'),'plugins');
 +      const panel=page.getByRole('region',{name:'Agent Connect 連線設定'});
++      // Pi Web 0.25 shows one Settings level at a time on a phone (max-width 640px): the Plugins section opens on its
++      // package list, and the Agent Connect row opens the detail that holds the panel. Wider screens show both panes.
++      if(c.width<=640){
++        const row=page.locator('.config-sidebar-item').filter({hasText:'Agent Connect'}).first();
++        await row.waitFor();
++        await row.click();
++      }
 +      await panel.waitFor();
 +      const scrollRoot=page.locator('.config-detail').filter({has:panel});
 +      const button=panel.getByRole('button',{name:'讀取 Pi 模型',exact:true});

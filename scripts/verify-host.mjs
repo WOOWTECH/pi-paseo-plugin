@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {fileURLToPath} from 'node:url';
+import {spawnSync} from 'node:child_process';
 import {readAdapter,runCommand} from '../bin/install-host.mjs';
 import {repairSdkDependency} from '../bin/repair-sdk-dependency.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
@@ -53,7 +54,10 @@ try {
  if(process.env.PI_WEB_SCROLL_E2E==='1') {
   stage='browser';
   if(!process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH)await runCommand(process.execPath,['node_modules/playwright/cli.js','install','--with-deps','chromium'],{cwd:host,env});
-  await runCommand(process.execPath,['e2e/paseo-mobile-scroll-runner.mjs'],{cwd:host,env});
+  // The scroll regression's own output (one line per viewport, or the failed assertion) goes to the log: it holds
+  // only mocked Agent Connect data, and without it a browser failure reads as nothing but stage "browser".
+  const browser=spawnSync(process.execPath,['e2e/paseo-mobile-scroll-runner.mjs'],{cwd:host,env,stdio:['ignore','inherit','inherit'],timeout:900000});
+  if(browser.status!==0)throw new Error('Browser regression failed');
  }
  console.log(JSON.stringify({passed:true,tests:count+1,build:'production',productionHttp,base:meta.baseCommit,patchSha256:meta.patchSha256}));
 } catch {
