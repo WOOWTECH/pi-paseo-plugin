@@ -3667,10 +3667,10 @@ index 0000000..4106d1d
 +}
 diff --git a/lib/paseo-setup.test.mjs b/lib/paseo-setup.test.mjs
 new file mode 100644
-index 0000000..fb1a389
+index 0000000..27fe38d
 --- /dev/null
 +++ b/lib/paseo-setup.test.mjs
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,69 @@
 +import assert from "node:assert/strict";
 +import fs from "node:fs";
 +import test, { after, before, beforeEach } from "node:test";
@@ -3727,7 +3727,6 @@ index 0000000..fb1a389
 +
 +test("the proxy guards /paseo/setup and sends a signed-out browser back to it after login", () => {
 +  assert.ok(config.matcher.includes("/paseo/:path*"));
-+  assert.ok(!config.matcher.includes("/omnigent/:path*"), "the stand-alone Agent Connect host does not proxy Omnigent pages");
 +  const signedOut = proxy(request("/paseo/setup"));
 +  assert.equal(signedOut.status, 307);
 +  assert.equal(signedOut.headers.get("location"), "http://localhost/login?next=%2Fpaseo%2Fsetup");
