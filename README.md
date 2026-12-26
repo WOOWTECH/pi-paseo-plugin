@@ -1,5 +1,11 @@
 # Agent Connect
 
+`0.1.30` 是 0.1.29 的維護版，只改一件事：Pi SDK（`@earendil-works/pi-coding-agent`）不再寫在 `dependencies`。Paseo、runtime revision（`0.18.1-r1-650ff47586d4`）、`host/adapter.patch` 與其他行為都和 0.1.29 相同。
+- Pi 1.11（Pi Web 0.25）的套件載入器會在每個新對話跳出警告：套件把主機本來就提供的 SDK 列在 `dependencies`。SDK 改成只寫在 `peerDependencies`（`"*"`），開發與測試用的 SDK 放在 `devDependencies`；載入器不再警告，外掛照樣載入 5 個工具。
+- `pi install`（含 Pi Web **設定 → 插件 → 安裝**）用 `--legacy-peer-deps`，所以不會再在插件旁邊裝一份 SDK；Agent Connect 改用載入它的主機那一份（見「完整安裝」的「Pi SDK 從哪裡來」）。Native、HA add-on、Podman、PaaS k3s 把插件的 `node_modules` 連到 Pi Web 自己的，執行行為不變。
+- `src/supervisor.mjs` 只在需要讀 Pi 設定時才載入 SDK：`postinstall`、`status`、`health`、`diagnose` 不需要 SDK；`supervise` 找不到 SDK 時以 `PI_SDK_UNAVAILABLE` 結束並說明原因。
+- 安裝後的 SDK 依賴修補只處理插件自己 `node_modules` 裡的那一份（git checkout 或 `scripts/install.sh` 以 lockfile 裝的開發依賴）。經由連結（Pi Web 的 `node_modules`）或在插件上層（npm 提升到使用者專案）的 SDK 屬於主機或使用者，一律不改動。
+
 `0.1.29` 是 0.1.28 的修正版（仍是 Paseo 0.18.1；runtime revision 改為 `0.18.1-r1-650ff47586d4`，見最後一項）：
 - 先在設定頁停止、再按啟動，不會再卡在「啟動中」。0.1.28 在停止後的明確啟用沒有記下 `legacyOffResolved`，主機的 `state.json` 若還留著 0.11.2 時代（0.1.4–0.1.23）的關閉，背景 supervisor 就讀到舊的關閉而不啟動。#29 的規則照舊：沒有任何明確操作時，舊的關閉仍是關閉。
 - 舊版留下的身分檔（`daemon/.pi-paseo-owner.json`、`runtime.lock`、`daemon-instance.private.json`）只多了群組權限（例如 setgid 資料卷在 umask 002 下建的 0660）時，在原檔（同一個 inode）改回 0600，不再永遠回報 `DAEMON_IDENTITY_UNSAFE`。只在所在目錄是本人 0700、檔案是本人的一般檔、只有一個連結、「其他人」沒有任何權限時才修；其他人可讀或可寫、別人的檔案、硬連結仍然拒絕。
@@ -92,7 +98,7 @@ Pi Agent / Pi Web 插件，管理共用 Paseo 執行環境，沿用 Claude Code�
 ## 相容版本
 
 - Node.js 22.19.0+、npm、git。Linux（包含 Windows 既有 WSL2、Ubuntu、k3s/PaaS、HA add-on）需要 util-linux `flock`，以及 procps 的 `ps`（Paseo 0.17.4 停止與啟動時用它確認終端機程序已結束；缺少的後果見上方「終端機 worker 與 `ps`」）；macOS 使用 Node SQLite 交易鎖。原生 Windows 不在本次範圍。各平台的真實部署與 provider 驗收須分別記錄，不能由來源測試推定通過。
-- Pi `@earendil-works/pi-coding-agent` 1.0.0+。
+- Pi `@earendil-works/pi-coding-agent` 1.0.0+，由載入插件的 Pi 或 Pi Web 提供（`peerDependencies`，0.1.30 起插件不會自己安裝 SDK）。
 - Pi Web 0.10.0，整合層固定基底 commit `6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068`。
 - Paseo `@getpaseo/cli` 0.17.4（managed runtime revision `0.17.4-r2-a651f42711da`，內建 Better Paseo 1.7.0），使用發行包內固定的修補依賴 lockfile，下載至持久 HOME 的獨立版本目錄。0.1.18–0.1.23 安裝的 `0.11.2-r4-4cf9d40940bf` 等 0.11.2 版本目錄只保留給升級前仍在執行的 daemon 停止使用。
 - 登入在執行 Pi Web 的同一使用者 HOME。插件沿用現有 provider CLI；缺少時下載固定版本到插件的獨立目錄。既有帳號資料用於官方 CLI 登入。
@@ -118,6 +124,14 @@ pi install https://github.com/WOOWTECH/pi-paseo-plugin
 ```
 
 Git 安裝會下載依賴並執行 postinstall。首次安裝準備完成後，依下面的啟動入口說明重新啟動 Pi Web，即可在 Agent Connect 設定中選擇並連接目標平台。
+
+**Pi SDK 從哪裡來（0.1.30 起）：** SDK 是 peer dependency，`pi install` 以 `--legacy-peer-deps` 安裝，所以插件旁邊沒有 SDK，postinstall 也不需要它。背景 supervisor 依序找：
+1. 從插件本身解析（Native、容器把 `node_modules` 連到 Pi Web 的；git checkout 的開發依賴）。
+2. 主機載入插件時用的那一份：外掛啟動 supervisor 時把它的套件目錄放進 `PI_PASEO_SDK_ROOT`。也可以自己設這個環境變數，值是 SDK 的套件目錄（含 `package.json` 的那一層）。
+3. 正在執行的程式（例如 Pi Web 伺服器）自己用的 SDK。
+4. pi CLI 的全域安裝：`npm root -g` 底下的 `@earendil-works/pi-coding-agent`。
+
+都找不到時，`supervise` 以 `PI_SDK_UNAVAILABLE` 結束；從 Pi Web 啟動，或照上面設定 `PI_PASEO_SDK_ROOT`。安裝時找不到 SDK 不會讓安裝失敗：主機載入外掛時會自己啟動 supervisor。
 
 在 Pi Web 使用者的持久化 HOME 執行：
 

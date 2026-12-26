@@ -7,6 +7,11 @@ import {fileURLToPath} from 'node:url';
 // Pi 1.0.0 publishes npm-shrinkwrap.json; npm ignores consumer overrides for
 // its nested dependencies. Repair the fixed versions before loading Pi.
 // Preserve newer stable fixes in the same major; do not downgrade modern SDKs.
+// Since 0.1.30 the SDK is a peer dependency: the host's SDK is the host's. Only
+// a copy inside this package's own node_modules (a development checkout, or an
+// npm install that put the peer there) is repaired; an SDK reached through a
+// link (Pi Web links node_modules to its own) or above this package (npm
+// hoisted it into a consumer) is never changed.
 const readJson=file=>JSON.parse(fs.readFileSync(file));
 // Search node_modules like Node does, without depending on a package's exports map.
 const packageDir=(from,name)=>(createRequire(path.join(from,'package.json')).resolve.paths(name)||[])
@@ -64,30 +69,28 @@ function repairSemver(require,sdk) {
   const entry=fs.lstatSync(dir,{throwIfNoEntry:false});
   if(entry&&!entry.isDirectory())throw new Error('SDK_PATCH_PATH_INVALID');
  }
- if(resolved===target) {
-  replaceNestedDependency(source,target,'semver','7.8.5','7.8.6',sdk);
-  return;
+ // 0.1.29 also gave an SDK that inherited 7.8.5 from a consumer its own copy
+ // under dist. An SDK this package owns sits in its node_modules, beside the
+ // pinned 7.8.6, so it never inherits 7.8.5; only its own nested copy is replaced.
+ if(resolved!==target)throw new Error('SDK_PATCH_PATH_INVALID');
+ replaceNestedDependency(source,target,'semver','7.8.5','7.8.6',sdk);
+}
+// <root>/node_modules/@earendil-works/pi-coding-agent when every directory on
+// the way is a real one (no link) and it resolves inside root; otherwise null.
+export function ownedSdk(root) {
+ const real=fs.realpathSync(root),sdk=path.join(root,'node_modules','@earendil-works','pi-coding-agent');
+ for(const dir of [path.join(root,'node_modules'),path.join(root,'node_modules','@earendil-works'),sdk]) {
+  const entry=fs.lstatSync(dir,{throwIfNoEntry:false});
+  if(!entry?.isDirectory())return null;
  }
- // When Pi inherits 7.8.5, npm prunes an added sdk/node_modules entry on
- // the next install without rerunning postinstall. Both of Pi's imports
- // (core/package-manager and utils/version-check) live under dist. Scope
- // the fallback there and leave the consumer's dependency tree untouched.
- if(!fs.lstatSync(path.join(dist,'core/package-manager.js'),{throwIfNoEntry:false})?.isFile()||
-    fs.lstatSync(target,{throwIfNoEntry:false})||fs.lstatSync(scoped,{throwIfNoEntry:false}))
-  throw new Error('SDK_PATCH_PATH_INVALID');
- fs.mkdirSync(privateModules,{recursive:true});
- const stage=fs.mkdtempSync(path.join(privateModules,'.semver-'));
- try {
-  const copy=path.join(stage,'semver');
-  fs.cpSync(source,copy,{recursive:true});
-  if(!dependenciesResolve(source,copy,supplied.dependencies))throw new Error('SDK_PATCH_DEPENDENCY_UNRESOLVED');
-  fs.renameSync(copy,scoped);
- } finally {fs.rmSync(stage,{recursive:true,force:true});}
+ if(fs.realpathSync(sdk)!==path.join(real,'node_modules','@earendil-works','pi-coding-agent')||
+    !fs.lstatSync(path.join(sdk,'package.json'),{throwIfNoEntry:false})?.isFile())return null;
+ return sdk;
 }
 export function repairSdkDependency(root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')) {
- const require=createRequire(path.join(path.resolve(root),'package.json'));
- let sdk;
- sdk=require.resolve.paths('@earendil-works/pi-coding-agent').map(dir=>path.join(dir,'@earendil-works/pi-coding-agent')).find(dir=>fs.existsSync(path.join(dir,'package.json')));
+ root=path.resolve(root);
+ const require=createRequire(path.join(root,'package.json'));
+ const sdk=ownedSdk(root);
  if(!sdk)return {skipped:true};
  if(readJson(path.join(sdk,'package.json')).name!=='@earendil-works/pi-coding-agent')throw new Error('SDK_PATCH_PATH_INVALID');
  const sdkRequire=createRequire(path.join(sdk,'package.json'));
@@ -99,7 +102,7 @@ export function repairSdkDependency(root=path.resolve(path.dirname(fileURLToPath
   path.dirname(sdkRequire.resolve('undici/package.json')),'undici','8.10.2','8.12.3',sdk);
  // Pi's shrinkwrap can override the consumer lock at install time. Repair only
  // when this root supplies the pinned replacements; other hosts need their own pins.
- const pins=readJson(path.join(path.resolve(root),'package.json')).dependencies;
+ const pins=readJson(path.join(root,'package.json')).dependencies;
  if(pins?.minimatch)
   replaceNestedDependency(path.dirname(require.resolve('minimatch/package.json')),
    path.dirname(sdkRequire.resolve('minimatch/package.json')),'minimatch','10.2.6','11.0.10',sdk,version=>atLeast(version,'11.0.8'));

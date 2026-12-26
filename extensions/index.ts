@@ -1,10 +1,15 @@
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
+// The host's own SDK: Pi's extension loader maps this name to the copy the host runs, also when no copy is installed beside
+// this package (it is a peer dependency). The supervisor uses it in this process and passes its directory to the
+// background supervisor it starts.
+import * as hostSdk from '@earendil-works/pi-coding-agent';
 import {Type} from 'typebox';
 import * as runtime from '../src/runtime.mjs';
 import * as host from '../src/host-api.mjs';
-import {startSupervisor} from '../src/supervisor.mjs';
+import {startSupervisor, useHostSdk} from '../src/supervisor.mjs';
 const result = (value: unknown) => ({content:[{type:'text' as const,text:JSON.stringify(value,null,2)}],details:{}});
 export default function paseoPlugin(pi: ExtensionAPI) {
+ useHostSdk(hostSdk);
  pi.registerTool({name:'paseo_status',label:'Agent Connect status',description:'Read managed Agent Connect installation, providers and daemon status without credentials.',parameters:Type.Object({}),execute:async()=>result(await host.status())});
  pi.registerTool({name:'paseo_models',label:'Agent Connect models',description:'Discover available models, modes and thinking levels for Claude Code, Codex or Pi.',parameters:Type.Object({provider:Type.Union([Type.Literal('claude'),Type.Literal('codex'),Type.Literal('pi')])}),execute:async(_id,p)=>result(await runtime.listModels(p.provider))});
  pi.registerTool({name:'paseo_diagnose',label:'Agent Connect diagnostic',description:'Diagnose managed provider startup and authentication using redacted output.',parameters:Type.Object({}),execute:async()=>result(await runtime.diagnose())});
