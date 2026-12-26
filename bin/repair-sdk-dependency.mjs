@@ -7,6 +7,9 @@ import {fileURLToPath} from 'node:url';
 // Pi 1.0.0 publishes npm-shrinkwrap.json; npm ignores consumer overrides for
 // its nested dependencies. Repair the fixed versions before loading Pi.
 // Preserve newer stable fixes in the same major; do not downgrade modern SDKs.
+// Only an SDK copy this package owns is repaired: one inside its own node_modules (a development install, or npm
+// installing the peer into a clone). The SDK is a peer that the host provides (Pi Web or the pi CLI); a host's copy,
+// found further up or through a linked node_modules (Native and the containers), is never rewritten.
 const readJson=file=>JSON.parse(fs.readFileSync(file));
 // Search node_modules like Node does, without depending on a package's exports map.
 const packageDir=(from,name)=>(createRequire(path.join(from,'package.json')).resolve.paths(name)||[])
@@ -45,6 +48,14 @@ function replaceNestedDependency(source, target, name, unsafe, safe, sdk, patche
   fs.rmSync(backup,{recursive:true});
  } finally {fs.rmSync(stage,{recursive:true,force:true});}
 }
+/** The SDK copy inside `root`'s own node_modules, or null. Every step is a real directory inside `root`. */
+export function ownedSdk(root) {
+ root=path.resolve(root);
+ const modules=path.join(root,'node_modules'),scope=path.join(modules,'@earendil-works'),sdk=path.join(scope,'pi-coding-agent');
+ for(const dir of [modules,scope,sdk]) if(!fs.lstatSync(dir,{throwIfNoEntry:false})?.isDirectory())return null;
+ if(path.relative(fs.realpathSync(root),fs.realpathSync(sdk))!==path.join('node_modules','@earendil-works','pi-coding-agent'))return null;
+ return fs.lstatSync(path.join(sdk,'package.json'),{throwIfNoEntry:false})?.isFile()?sdk:null;
+}
 function repairSemver(require,sdk) {
  const source=path.dirname(require.resolve('semver/package.json'));
  const supplied=readJson(path.join(source,'package.json'));
@@ -64,30 +75,15 @@ function repairSemver(require,sdk) {
   const entry=fs.lstatSync(dir,{throwIfNoEntry:false});
   if(entry&&!entry.isDirectory())throw new Error('SDK_PATCH_PATH_INVALID');
  }
- if(resolved===target) {
-  replaceNestedDependency(source,target,'semver','7.8.5','7.8.6',sdk);
-  return;
- }
- // When Pi inherits 7.8.5, npm prunes an added sdk/node_modules entry on
- // the next install without rerunning postinstall. Both of Pi's imports
- // (core/package-manager and utils/version-check) live under dist. Scope
- // the fallback there and leave the consumer's dependency tree untouched.
- if(!fs.lstatSync(path.join(dist,'core/package-manager.js'),{throwIfNoEntry:false})?.isFile()||
-    fs.lstatSync(target,{throwIfNoEntry:false})||fs.lstatSync(scoped,{throwIfNoEntry:false}))
-  throw new Error('SDK_PATCH_PATH_INVALID');
- fs.mkdirSync(privateModules,{recursive:true});
- const stage=fs.mkdtempSync(path.join(privateModules,'.semver-'));
- try {
-  const copy=path.join(stage,'semver');
-  fs.cpSync(source,copy,{recursive:true});
-  if(!dependenciesResolve(source,copy,supplied.dependencies))throw new Error('SDK_PATCH_DEPENDENCY_UNRESOLVED');
-  fs.renameSync(copy,scoped);
- } finally {fs.rmSync(stage,{recursive:true,force:true});}
+ // An owned SDK resolves semver either to its own copy or to this package's pinned 7.8.6 (returned above). Anything
+ // else is a layout this repair does not know; 0.1.33-antigravity.0 and earlier gave an SDK that inherited a
+ // consumer's 7.8.5 a private copy, but such an SDK belongs to that consumer.
+ if(resolved!==target)throw new Error('SDK_PATCH_PATH_INVALID');
+ replaceNestedDependency(source,target,'semver','7.8.5','7.8.6',sdk);
 }
 export function repairSdkDependency(root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')) {
  const require=createRequire(path.join(path.resolve(root),'package.json'));
- let sdk;
- sdk=require.resolve.paths('@earendil-works/pi-coding-agent').map(dir=>path.join(dir,'@earendil-works/pi-coding-agent')).find(dir=>fs.existsSync(path.join(dir,'package.json')));
+ const sdk=ownedSdk(root);
  if(!sdk)return {skipped:true};
  if(readJson(path.join(sdk,'package.json')).name!=='@earendil-works/pi-coding-agent')throw new Error('SDK_PATCH_PATH_INVALID');
  const sdkRequire=createRequire(path.join(sdk,'package.json'));

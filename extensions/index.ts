@@ -1,5 +1,8 @@
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 import {Type} from 'typebox';
+// The host's own Pi SDK: Pi's extension loader resolves this import to the SDK it runs on, even when this package has
+// no copy of its own (the SDK is a peer). The supervisor needs it to read Pi's package settings.
+import * as piSdk from '@earendil-works/pi-coding-agent';
 import * as runtime from '../src/runtime.mjs';
 import * as host from '../src/host-api.mjs';
 import {startSupervisor} from '../src/supervisor.mjs';
@@ -13,6 +16,6 @@ export default function paseoPlugin(pi: ExtensionAPI) {
  pi.on('session_start',async(_event,ctx)=>{
   // Registration is cheap; all daemon work is deferred to this lifecycle.
   if(process.env.PI_PASEO_DISCOVERY_ONLY==='1')return;
-  await startSupervisor({cwd:ctx.cwd});
+  await startSupervisor({cwd:ctx.cwd,sdk:piSdk});
  });
 }

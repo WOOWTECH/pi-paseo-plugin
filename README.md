@@ -102,7 +102,7 @@ Pi Agent / Pi Web 插件，管理共用 Paseo 執行環境，沿用 Claude Code�
 ## 相容版本
 
 - Node.js 22.19.0+、npm、git。Linux（包含 Windows 既有 WSL2、Ubuntu、k3s/PaaS、HA add-on）需要 util-linux `flock`，以及 procps 的 `ps`（Paseo 0.17.4 停止與啟動時用它確認終端機程序已結束；缺少的後果見上方「終端機 worker 與 `ps`」）；macOS 使用 Node SQLite 交易鎖。原生 Windows 不在本次範圍。各平台的真實部署與 provider 驗收須分別記錄，不能由來源測試推定通過。
-- Pi `@earendil-works/pi-coding-agent` 1.0.0+。
+- Pi `@earendil-works/pi-coding-agent` 1.0.0+，由主機提供（Pi Web 或 pi CLI；peer dependency，插件不自帶）。插件依序用擴充載入器交給它的主機 SDK、一般解析、主機傳入的 `PI_PASEO_SDK_ROOT`、`npm root -g` 底下的 pi CLI 或 Pi Web 找 SDK；在 Pi 之外手動執行 `pi-paseo supervisor` 等指令時，可把 `PI_PASEO_SDK_ROOT` 設成 SDK 的套件目錄。
 - Pi Web 0.25.0，整合層固定基底 commit `167d493f94a52682f70fe63bbc918cd8792886b7`（0.1.32-antigravity.0 以前是 0.10.0 `6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068`）。
 - Paseo `@getpaseo/cli` 0.17.4（managed runtime revision `0.17.4-r2-a651f42711da`，內建 Better Paseo 1.7.0），使用發行包內固定的修補依賴 lockfile，下載至持久 HOME 的獨立版本目錄。0.1.18–0.1.23 安裝的 `0.11.2-r4-4cf9d40940bf` 等 0.11.2 版本目錄只保留給升級前仍在執行的 daemon 停止使用。
 - 登入在執行 Pi Web 的同一使用者 HOME。插件沿用現有 provider CLI；缺少時下載固定版本到插件的獨立目錄。既有帳號資料用於官方 CLI 登入。
@@ -127,7 +127,7 @@ https://github.com/WOOWTECH/pi-paseo-plugin
 pi install https://github.com/WOOWTECH/pi-paseo-plugin
 ```
 
-Git 安裝會下載依賴並執行 postinstall。首次安裝準備完成後，依下面的啟動入口說明重新啟動 Pi Web，即可在 Agent Connect 設定中選擇並連接目標平台。
+Git 安裝會下載依賴並執行 postinstall。Pi 安裝套件時帶 `--legacy-peer-deps`，不會裝 Pi SDK；插件使用 Pi Web 或 pi CLI 本身的 SDK，postinstall 不需要 SDK。首次安裝準備完成後，依下面的啟動入口說明重新啟動 Pi Web，即可在 Agent Connect 設定中選擇並連接目標平台。
 
 在 Pi Web 使用者的持久化 HOME 執行：
 
@@ -282,7 +282,7 @@ npm pack --ignore-scripts
 
 反向代理若會清空 `Origin` 或改寫 `Host`，必須在改寫前驗證來源；也需保留並拒絕瀏覽器的 `Sec-Fetch-Site: cross-site`。可針對 `/api/plugin-paseo` 加入限定正式網址的來源檢查。部署範例與驗收方式見 [代理來源防護](docs/proxy-origin.md)。
 
-Pi SDK 1.0.0 的內嵌 shrinkwrap 忽略消費者 overrides；安裝階段會以固定官方 `brace-expansion` 5.0.12、`undici` 8.12.3 替換其私有受影響依賴，並由回歸測試驗證 API 相容性。插件自身的 SDK 另將私有 `minimatch` 10.2.6 換成固定的 11.0.1（GHSA-g3hv-75wg-m249）；11.0.1 新增的 `@isaacs/nonrecursive-glob-match` 由發行 lockfile 安裝在上層 `node_modules`，若 SDK 位置載入不到同一版本，修補會在替換前中止並保留原檔。Pi SDK 1.5 起自帶已修補的 `minimatch`，安裝時不更動。Pi Web 主機 adapter 尚未固定 `minimatch`，主機建置內的 SDK 副本不在此替換範圍。請使用發行 lockfile 和安裝流程，避免在使用中的套件目錄執行 `npm install` 或 `npm ci`。
+以下修補只作用在插件自己 `node_modules` 裡的 SDK 副本（`scripts/install.sh` 以 `npm ci --include=dev` 裝的開發依賴）；Pi Web、pi CLI 或其他主機的 SDK 一律不改寫（0.1.34-antigravity.0 起）。Pi SDK 1.0.0 的內嵌 shrinkwrap 忽略消費者 overrides；安裝階段會以固定官方 `brace-expansion` 5.0.12、`undici` 8.12.3 替換其私有受影響依賴，並由回歸測試驗證 API 相容性。插件自身的 SDK 另將私有 `minimatch` 10.2.6 換成固定的 11.0.1（GHSA-g3hv-75wg-m249）；11.0.1 新增的 `@isaacs/nonrecursive-glob-match` 由發行 lockfile 安裝在上層 `node_modules`，若 SDK 位置載入不到同一版本，修補會在替換前中止並保留原檔。Pi SDK 1.5 起自帶已修補的 `minimatch`，安裝時不更動。Pi Web 主機 adapter 尚未固定 `minimatch`，主機建置內的 SDK 副本不在此替換範圍。請使用發行 lockfile 和安裝流程，避免在使用中的套件目錄執行 `npm install` 或 `npm ci`。
 
 完整驗收紀錄與已知限制見 [驗證紀錄](docs/validation.md)；三品牌、兩台獨立主機及五平台的 Craft Anything 驗收方式見 [功能一致性標準](docs/smart-web-parity.md)。
 

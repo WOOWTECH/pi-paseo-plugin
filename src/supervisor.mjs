@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {DefaultPackageManager, SettingsManager} from '@earendil-works/pi-coding-agent';
 import * as runtime from './runtime.mjs';
 import {SUPERVISOR_STOP_TIMEOUT_MS} from './lifecycle-timeouts.mjs';
 import {processIdentity, assertSafePath} from './state.mjs';
@@ -13,6 +12,37 @@ const root=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 // still call its own activate() when the daemon exits, and start the release it shipped with.
 const VERSION=(()=>{try{const version=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8')).version;return typeof version==='string'?version:null;}catch{return null;}})();
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// The Pi SDK belongs to the host (Pi Web or the pi CLI) and is only a peer of this package: Pi 1.11's resource loader
+// warns about a host-provided package listed in "dependencies". Only the Pi package lookup below needs it, so it is
+// loaded on first use, and postinstall, status, health and diagnose run without any SDK. In order:
+//  1. the SDK the extension hands over (startSupervisor's `sdk`): Pi's extension loader resolves the extension's own
+//     import to the host's SDK, also when this package has none (a `pi install git:` or npm install);
+//  2. a normal import (Native and the containers link the plugin's node_modules to Pi Web's; scripts/install.sh
+//     installs the development copy);
+//  3. host-sdk.mjs: PI_PASEO_SDK_ROOT, which a host sets for the supervisor it starts, then `npm root -g`. It is
+//     loaded only after the import failed, because hosts load this module with a fixed dependency list.
+const SDK='@earendil-works/pi-coding-agent';
+const isSdk=sdk=>typeof sdk?.DefaultPackageManager==='function'&&typeof sdk?.SettingsManager?.create==='function';
+let sdkLoad,sdkRoot;
+function loadSdk() {
+ sdkLoad??=import(SDK).then(sdk=>({sdk}),async error=>{
+  if(error?.code!=='ERR_MODULE_NOT_FOUND'&&error?.code!=='MODULE_NOT_FOUND')throw error;
+  const {importHostSdk}=await import('./host-sdk.mjs');
+  return importHostSdk(error);
+ }).then(({sdk,root})=>{sdkRoot=root;return sdk;}).catch(error=>{sdkLoad=undefined;throw error;});
+ return sdkLoad;
+}
+// The supervisor is a separate Node process that resolves the SDK on its own. Hand it the root of the SDK this process
+// loaded, so it uses the same host SDK when its own lookup finds none (a git or npm install has no SDK of its own).
+async function supervisorEnv() {
+ const sdk=await loadSdk();
+ let root=sdkRoot;
+ if(root===undefined&&typeof sdk.getPackageDir==='function') {
+  const {sdkPackageRoot}=await import('./host-sdk.mjs');
+  root=sdkPackageRoot(sdk.getPackageDir());
+ }
+ return root?{...process.env,PI_PASEO_SDK_ROOT:root}:process.env;
+}
 function alive(pid) {try{process.kill(pid,0);return true;}catch{return false;}}
 function sameProcess(record) {
  if (!Number.isInteger(record.pid)||record.pid<=1||typeof record.packageRoot!=='string'||!path.isAbsolute(record.packageRoot)||!alive(record.pid)||!record.identity||processIdentity(record.pid)!==record.identity) return false;
@@ -53,7 +83,7 @@ function legacyStateOff(loc) {
  try{const state=readRecord(path.join(loc.stateDir,'state.json'));return state.desiredEnabled===false&&state.installedVersion==='0.11.2';}
  catch{return false;}
 }
-export function packageEnabled(loc=runtime.locations(),{cwd}={}) {
+export async function packageEnabled(loc=runtime.locations(),{cwd}={}) {
  const registration=readRecord(path.join(loc.stateDir,'host-registration.json'));
  // Service stop is independent of whether Pi still has the package enabled.
  if(registration.enabled===false)return false;
@@ -61,6 +91,7 @@ export function packageEnabled(loc=runtime.locations(),{cwd}={}) {
  // lifecycle of this release has carried it over or an explicit enable replaced it.
  if(registration.legacyOffResolved!==true&&legacyStateOff(loc))return false;
  cwd=cwd||registration.cwd||process.cwd();
+ const {DefaultPackageManager,SettingsManager}=await loadSdk();
  const settings=SettingsManager.create(cwd,loc.agentDir);
  const manager=new DefaultPackageManager({cwd,agentDir:loc.agentDir,settingsManager:settings});
  const scopes={user:settings.getGlobalSettings(),project:settings.getProjectSettings()};
@@ -84,19 +115,20 @@ export function packageEnabled(loc=runtime.locations(),{cwd}={}) {
 // this reasoning exists to prevent (#13).
 // Reading Pi's settings or the record can throw; an exit path must not mask the real
 // error, and "cannot tell" has to mean "leave the user's choice alone".
-function shouldDeactivate(loc) {
+async function shouldDeactivate(loc) {
  try {
   const registration=readRecord(path.join(loc.stateDir,'host-registration.json'));
   if(registration.enabled===false)return true;
   if(typeof registration.packageRoot==='string'&&!sameRoot(registration.packageRoot))return false;
-  return !packageEnabled(loc);
+  return !await packageEnabled(loc);
  } catch {return false;}
 }
-/** @param {{cwd?: string}} [options] */
-export async function startSupervisor({cwd}={}) {
+/** @param {{cwd?: string, sdk?: object}} [options] `sdk`: the Pi SDK module the host loaded the extension with. */
+export async function startSupervisor({cwd,sdk}={}) {
+ if(isSdk(sdk)){sdkLoad=Promise.resolve(sdk);sdkRoot=undefined;}
  const loc=runtime.locations(),file=path.join(loc.stateDir,'supervisor.json');
  return withLock(path.join(loc.stateDir,'supervisor-start.lock'),async()=>{
-  if(!packageEnabled(loc,{cwd}))return {running:false};
+  if(!await packageEnabled(loc,{cwd}))return {running:false};
   const old=readRecord(file);
   if(sameProcess(old)) {
    // Kept only when it runs this root at this version. A version this module cannot read leaves the
@@ -104,13 +136,14 @@ export async function startSupervisor({cwd}={}) {
    if(old.packageRoot===root&&(VERSION===null||old.version===VERSION))return {running:true,pid:old.pid};
    await stopOwnedSupervisor(old,SUPERVISOR_STOP_TIMEOUT_MS);
   }
+  const env=await supervisorEnv();
   const logFile=path.join(loc.stateDir,'supervisor.log');
   assertSafePath(logFile);
   const log=fs.openSync(logFile,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_APPEND|fs.constants.O_NOFOLLOW,0o600);
   let child;
   try {
    fs.fchmodSync(log,0o600);
-   child=spawn(process.execPath,[path.join(root,'bin/cli.mjs'),'supervise'],{cwd:cwd||readRecord(path.join(loc.stateDir,'host-registration.json')).cwd||process.cwd(),detached:true,stdio:['ignore',log,log],env:process.env});
+   child=spawn(process.execPath,[path.join(root,'bin/cli.mjs'),'supervise'],{cwd:cwd||readRecord(path.join(loc.stateDir,'host-registration.json')).cwd||process.cwd(),detached:true,stdio:['ignore',log,log],env});
   } finally {fs.closeSync(log);}
   await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});
   writeRecord(file,{pid:child.pid,identity:processIdentity(child.pid),packageRoot:root,...(VERSION===null?{}:{version:VERSION}),startedAt:new Date().toISOString()});child.unref();
@@ -144,8 +177,8 @@ export async function supervise() {
  // Pi no longer configuring our root always ends this supervisor -- but ending and leaving
  // Paseo disabled are two decisions, so only the first one is settled here.
  const unconfigured=async()=>{
-  if(packageEnabled(loc))return false;
-  if(shouldDeactivate(loc))await stopDaemon(loc);
+  if(await packageEnabled(loc))return false;
+  if(await shouldDeactivate(loc))await stopDaemon(loc);
   return true;
  };
  try {
@@ -186,6 +219,6 @@ export async function supervise() {
   // A signal only means this process must end; whether Paseo should be left disabled
   // is a separate question (see shouldDeactivate). Deactivating on every stop
   // persisted "the user wants Paseo off" for a container shutdown or a source swap.
-  if(stop&&shouldDeactivate(loc))await stopDaemon(loc);
+  if(stop&&await shouldDeactivate(loc))await stopDaemon(loc);
  }
 }
