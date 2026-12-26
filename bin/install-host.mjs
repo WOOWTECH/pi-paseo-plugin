@@ -9,8 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { repairSdkDependency } from './repair-sdk-dependency.mjs';
 
 export const PI_WEB_REPOSITORY = 'https://github.com/agegr/pi-web';
-export const PI_WEB_BASE = '6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068';
-export const PI_WEB_VERSION = '0.10.0';
+export const PI_WEB_BASE = '167d493f94a52682f70fe63bbc918cd8792886b7';
+export const PI_WEB_VERSION = '0.25.0';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MARKER = '// pi-paseo managed web launcher';
 const sha = value => createHash('sha256').update(value).digest('hex');
