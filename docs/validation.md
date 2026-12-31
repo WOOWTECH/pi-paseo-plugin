@@ -1,5 +1,9 @@
 > 本檔彙整歷次驗收紀錄；文中的「測試主機 A～E」是匿名代號，各指一台測試用主機，不對應任何公開服務或可連線的主機。
 
+# Pi Web 0.26.1 主機整合層（0.1.35-antigravity.0）
+
+`host/adapter.patch` 以 Pi Web 0.26.1（`5e5d582f24409adcbe4f81cdb22e485f3bc66696`）重做：把 0.1.34-antigravity.0 的 adapter 在 0.25.0 上的提交 cherry-pick 到 0.26.1，衝突只在 `lib/request-security.ts`、`package.json`、`package-lock.json`；這三個檔採用原生版 0.26.1 套件已在 CI 實際建置過的組合補丁內容（Paseo 的檔案在組合補丁裡本來就和獨立 adapter 逐位元組相同）。核對方式：每個 Paseo 檔在 0.26.1 獨立 adapter 和組合補丁之間的差異，與 0.25.0 時完全相同。`lib/request-security.ts` 多一段預設關閉的 `PI_WEB_LOOPBACK_HOSTS_ONLY` 規則（見 README）。`scripts/host-semver.test.mjs` 改核對 Pi SDK 1.12.0。驗證紀錄見 PR 說明。
+
 # Pi SDK 改為主機提供的 peer（0.1.34-antigravity.0）
 
 Pi SDK 1.11（Pi Web 0.25.0）的 `DefaultResourceLoader` 在擴充套件的 `dependencies` 看到主機提供的套件就發出警告，Pi Web 每個新對話都把它顯示成 toast。`@earendil-works/pi-coding-agent` 改成只寫在 `peerDependencies`（`"*"`）與 `devDependencies`；`src/supervisor.mjs` 只在查 Pi 套件登記時才載入 SDK：先用擴充套件交給它的主機 SDK（`extensions/index.ts` 的 import 由 Pi 的擴充載入器解析到主機的 SDK），再試一般 import，都沒有時依序看 `PI_PASEO_SDK_ROOT`（主機啟動 supervisor 時，從它實際載入的 SDK 取得）與 `npm root -g`（`src/host-sdk.mjs`），否則回報 `PI_SDK_UNAVAILABLE`。注意：拿掉靜態 import 後，Pi 1.11 的 jiti 會直接用 Node 原生載入 `src/supervisor.mjs`，其中的動態 `import()` 不經過載入器的 alias，所以主機 SDK 要由擴充套件交過去。`bin/repair-sdk-dependency.mjs` 只修補插件自己 `node_modules` 內的 SDK 副本。
