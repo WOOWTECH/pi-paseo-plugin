@@ -123,7 +123,7 @@ async function ownedSdk(archive) {
       const br = createRequire(sr.resolve('minimatch'));
       if (JSON.parse(fs.readFileSync(br.resolve('brace-expansion/package.json'))).version !== '5.0.12' ||
           sr('minimatch').braceExpand('{a,b}').join() !== 'a,b') process.exit(1);
-      for (const [name, major, minor, patch] of [['cross-spawn', 7, 1, 2], ['ws', 8, 23, 0]]) {
+      for (const [name, major, minor, patch] of [['cross-spawn', 7, 1, 2], ['ws', 8, 23, 4]]) {
         const v = JSON.parse(fs.readFileSync(sr.resolve(name + '/package.json'))).version.split('.').map(Number);
         if (v[0] !== major || v[1] < minor || (v[1] === minor && v[2] < patch)) process.exit(1);
       }

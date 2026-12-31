@@ -1,5 +1,10 @@
 # Agent Connect
 
+`0.1.31` 是 0.1.30 的安全維護版，只改一件事：`ws` 升到 8.23.4（8.0.0–8.23.3 有 4 個 high 等級的 DoS 通報：GHSA-rx28-c24h-x234、GHSA-w7p6-25gg-jppr、GHSA-8862-65x6-997w、GHSA-25qv-j4h4-x525）。Paseo 0.18.1、`host/adapter.patch` 與其他行為都和 0.1.30 相同。
+- Paseo runtime：`runtime/package.json` 的 overrides 加上 `ws` 8.23.4，runtime lock 只改 `node_modules/ws` 一筆（原本 8.23.0；Paseo daemon 的 WebSocket 服務端用它）。
+- 插件本身：`ws` 8.23.1→8.23.4；安裝後替 Pi SDK 私有副本換上的 `ws` 也改成 8.23.4（`bin/repair-sdk-dependency.mjs`，只處理插件自己 `node_modules` 裡的 SDK）。
+- runtime lock 改了，所以 revision 從 `0.18.1-r1-650ff47586d4` 變成 `0.18.1-r1-379bf00e0178`：升級後第一次啟動會在背景安裝新的 runtime（約 0.6–0.7 GB），仍在跑的 0.1.29／0.1.30 daemon 繼續由舊 release 控制、狀態顯示需要重新啟動，停止再啟動就換到新 release。0.1.29–0.1.30 的 `0.18.1-r1-650ff47586d4` 列入舊版清單（只認它原本的 lock、收據與修補位元組），可以回退，也能控制它還在跑的 daemon。
+
 `0.1.30` 是 0.1.29 的維護版，只改一件事：Pi SDK（`@earendil-works/pi-coding-agent`）不再寫在 `dependencies`。Paseo、runtime revision（`0.18.1-r1-650ff47586d4`）、`host/adapter.patch` 與其他行為都和 0.1.29 相同。
 - Pi 1.11（Pi Web 0.25）的套件載入器會在每個新對話跳出警告：套件把主機本來就提供的 SDK 列在 `dependencies`。SDK 改成只寫在 `peerDependencies`（`"*"`），開發與測試用的 SDK 放在 `devDependencies`；載入器不再警告，外掛照樣載入 5 個工具。
 - `pi install`（含 Pi Web **設定 → 插件 → 安裝**）用 `--legacy-peer-deps`，所以不會再在插件旁邊裝一份 SDK；Agent Connect 改用載入它的主機那一份（見「完整安裝」的「Pi SDK 從哪裡來」）。Native、HA add-on、Podman、PaaS k3s 把插件的 `node_modules` 連到 Pi Web 自己的，執行行為不變。

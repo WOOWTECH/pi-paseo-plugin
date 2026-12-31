@@ -108,6 +108,21 @@ test('a root that does not pin minimatch, like the Pi Web host, keeps the SDK co
  assert.deepEqual(repairSdkDependency(f.root),{patched:true});
  assert.equal(versionAt(f.minimatch),'10.2.6');assert.equal(versionAt(f.target),'5.0.12');assert.equal(versionAt(f.targetUndici),'8.12.3');
 });
+test('ws 8.21.0 in an owned SDK is replaced with the pinned 8.23.4; 8.23.1 and other unknown versions fail closed',t=>{
+ for(const [sdkVersion,expected] of [['8.21.0','8.23.4'],['8.23.4','8.23.4'],['8.24.0','8.24.0'],['8.23.1',/SDK_DEPENDENCY_UNSUPPORTED/],['8.20.0',/SDK_DEPENDENCY_UNSUPPORTED/]]) {
+  const f=fixture(t),source=path.join(f.root,'node_modules/ws'),target=path.join(f.sdk,'node_modules/ws');
+  write(path.join(f.root,'package.json'),{dependencies:{ws:'8.23.4'}});
+  write(path.join(source,'package.json'),{name:'ws',version:'8.23.4'});
+  write(path.join(target,'package.json'),{name:'ws',version:sdkVersion});
+  if(expected instanceof RegExp){assert.throws(()=>repairSdkDependency(f.root),expected);assert.equal(versionAt(target),sdkVersion);}
+  else {assert.deepEqual(repairSdkDependency(f.root),{patched:true});assert.equal(versionAt(target),expected);}
+ }
+ const f=fixture(t),source=path.join(f.root,'node_modules/ws');
+ write(path.join(f.root,'package.json'),{dependencies:{ws:'8.23.4'}});
+ write(path.join(source,'package.json'),{name:'ws',version:'8.23.1'});
+ write(path.join(f.sdk,'node_modules/ws/package.json'),{name:'ws',version:'8.21.0'});
+ assert.throws(()=>repairSdkDependency(f.root),/SDK_PATCH_SOURCE_INVALID/,'the replacement must be exactly 8.23.4');
+});
 function semverFixture(t,version,pin='7.8.6') {
  const f=fixture(t);
  const source=path.join(f.root,'node_modules/semver'),target=path.join(f.sdk,'node_modules/semver');

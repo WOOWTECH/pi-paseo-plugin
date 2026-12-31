@@ -106,7 +106,8 @@ export function repairSdkDependency(root=path.resolve(path.dirname(fileURLToPath
  if(pins?.minimatch)
   replaceNestedDependency(path.dirname(require.resolve('minimatch/package.json')),
    path.dirname(sdkRequire.resolve('minimatch/package.json')),'minimatch','10.2.6','11.0.10',sdk,version=>atLeast(version,'11.0.8'));
- for(const [name,unsafe,safe] of [['cross-spawn','7.0.6','7.1.2'],['ws','8.21.0','8.23.1']]) {
+ // ws 8.0.0-8.23.3: GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525.
+ for(const [name,unsafe,safe] of [['cross-spawn','7.0.6','7.1.2'],['ws','8.21.0','8.23.4']]) {
   if(pins?.[name])
    replaceNestedDependency(path.dirname(require.resolve(`${name}/package.json`)),
     path.dirname(sdkRequire.resolve(`${name}/package.json`)),name,unsafe,safe,sdk);
