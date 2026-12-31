@@ -89,17 +89,24 @@ export function repairSdkDependency(root=path.resolve(path.dirname(fileURLToPath
  const sdkRequire=createRequire(path.join(sdk,'package.json'));
  const minimatchFile=sdkRequire.resolve('minimatch');
  const minimatchRequire=createRequire(minimatchFile);
- replaceNestedDependency(path.dirname(require.resolve('brace-expansion/package.json')),
-  path.dirname(minimatchRequire.resolve('brace-expansion/package.json')),'brace-expansion','5.0.9','5.0.12',sdk);
- replaceNestedDependency(path.dirname(require.resolve('undici/package.json')),
-  path.dirname(sdkRequire.resolve('undici/package.json')),'undici','8.10.2','8.12.3',sdk);
  // Pi's shrinkwrap can override the consumer lock at install time. Repair only
  // when this root supplies the pinned replacements; other hosts need their own pins.
  const pins=readJson(path.join(path.resolve(root),'package.json')).dependencies;
+ // minimatch 11.0.25 and later need brace-expansion ^5.1.6, so this package pins 5.1.6 and supplies it. A host
+ // (Pi Web) that pins nothing still supplies 5.0.12. Either way 5.0.12 and later 5.x stay in place.
+ const braceExpansion=pins?.['brace-expansion']==='5.1.6'?'5.1.6':'5.0.12';
+ replaceNestedDependency(path.dirname(require.resolve('brace-expansion/package.json')),
+  path.dirname(minimatchRequire.resolve('brace-expansion/package.json')),'brace-expansion','5.0.9',braceExpansion,sdk,
+  version=>version.split('.')[0]==='5'&&atLeast(version,'5.0.12'));
+ replaceNestedDependency(path.dirname(require.resolve('undici/package.json')),
+  path.dirname(sdkRequire.resolve('undici/package.json')),'undici','8.10.2','8.12.3',sdk);
+ // minimatch 11.0.0-11.0.24 and @isaacs/nonrecursive-glob-match 1.0.1-1.1.10 are affected by the 12-30/12-31
+ // advisories (GHSA-p9q2-3w37-w9wr, GHSA-69rp-mmxg-f33g and others); 11.0.25 and later require a fixed glob match.
  if(pins?.minimatch)
   replaceNestedDependency(path.dirname(require.resolve('minimatch/package.json')),
-   path.dirname(sdkRequire.resolve('minimatch/package.json')),'minimatch','10.2.6','11.0.10',sdk,version=>atLeast(version,'11.0.8'));
- for(const [name,unsafe,safe] of [['cross-spawn','7.0.6','7.1.2'],['ws','8.21.0','8.23.1']]) {
+   path.dirname(sdkRequire.resolve('minimatch/package.json')),'minimatch','10.2.6','11.0.31',sdk,version=>atLeast(version,'11.0.25'));
+ // ws 8.0.0-8.23.3: GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525.
+ for(const [name,unsafe,safe] of [['cross-spawn','7.0.6','7.1.2'],['ws','8.21.0','8.23.4']]) {
   if(pins?.[name])
    replaceNestedDependency(path.dirname(require.resolve(`${name}/package.json`)),
     path.dirname(sdkRequire.resolve(`${name}/package.json`)),name,unsafe,safe,sdk);
