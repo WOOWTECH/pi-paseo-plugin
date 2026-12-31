@@ -1,5 +1,13 @@
 # Agent Connect
 
+`0.1.35-antigravity.0` 只換獨立 Pi Web 主機的整合層：`host/adapter.patch`（sha256 `928cd493…`）改以 Pi Web 0.26.1（`5e5d582f24409adcbe4f81cdb22e485f3bc66696`）為基底重做；另外修掉外掛自己和 Paseo runtime 依賴的 12-30／12-31 安全公告（見最後兩項）。Paseo 版本（0.18.1）和外掛程式邏輯不變。
+- 加上去的內容和 0.1.34-antigravity.0 的 adapter 逐行相同，只差兩處：`package.json`／`package-lock.json` 少了上游 0.26.1 已經升好的依賴（`semver` 7.8.6、`parse5` 8.1.1 等），以及 `lib/request-security.ts` 多一段**預設關閉**的「只收本機名稱」規則。
+- 「只收本機名稱」：主機設 `PI_WEB_LOOPBACK_HOSTS_ONLY=1` 時，Host 只收 `localhost`／`127.0.0.1`／`::1`，有 `X-Forwarded-For` 時每一段都要是 loopback，否則 403。沒設時行為和上游一樣。給「Pi Web 沒有密碼、只給本機用」的主機（原生版遠端存取關閉時）擋掉 `tailscale serve` 這類把別的位址轉進 127.0.0.1 的請求。前面有會加 `X-Forwarded-For` 的反向代理時不要設。
+- 主機依賴跟 Pi Web 0.26.1 走：Pi SDK 1.12.0、Next 16.5.1；`scripts/host-semver.test.mjs` 改核對 SDK 1.12.0。overrides 與 Omnigent 組合補丁相同；`ws` 從 8.23.1 升到 8.23.4（12-30／12-31 公告的四個高風險 DoS：GHSA-rx28-c24h-x234、GHSA-w7p6-25gg-jppr、GHSA-8862-65x6-997w、GHSA-25qv-j4h4-x525）。
+- 外掛自己的依賴：`ws` 8.23.1 → 8.23.4（同上四個公告）、`minimatch` 11.0.10 → 11.0.31（GHSA-p9q2-3w37-w9wr、GHSA-69rp-mmxg-f33g 等，11.0.0–11.0.24 受影響）、它帶進的 `@isaacs/nonrecursive-glob-match` 1.1.0 → 1.1.14（1.0.1–1.1.10 受影響），以及 minimatch 11.0.31 要求的 `brace-expansion` 5.0.12 → 5.1.6。`bin/repair-sdk-dependency.mjs`（只修外掛自己 node_modules 裡的 SDK）的目標跟著改：ws 8.21.0 → 8.23.4、minimatch 10.2.6 → 11.0.31（11.0.25 以上原樣保留）、外掛釘 5.1.6 時 brace-expansion 5.0.9 → 5.1.6。沒有釘這些版本的主機（Pi Web）行為不變：brace-expansion 5.0.12 以上原樣保留，ws／minimatch 不修。`npm audit --omit=dev` 回到 0。
+- Paseo runtime：`runtime/package.json` overrides 加上 `ws` 8.23.4（原本 8.23.0，同上四個公告），runtime revision 從 `0.18.1-r1-650ff47586d4` 變成 `0.18.1-r1-379bf00e0178`。升級後第一次啟動會在背景安裝新的 runtime（約 0.6–0.7 GB）；0.1.32～0.1.34-antigravity.0 的 `650ff47586d4` 列入舊版清單（verifyLock、凍結 lock fixture），仍在跑的舊 daemon 由舊 release 控制。
+- 配對：Omnigent 外掛的組合補丁要同時換成 0.26.1（同一批草稿 PR）；容器平台用自己的補丁，不受影響。
+
 `0.1.34-antigravity.0` 只改 Pi SDK 的依賴宣告，修掉 Pi Web 0.25（Pi SDK 1.11）每開一個新對話就跳出的警告 toast：SDK 1.11 的資源載入器看到擴充套件把主機本來就提供的套件寫在 `dependencies`，就發出警告（`resource-loader.js` 只看 `dependencies`）。Paseo runtime、runtime lock、`host/adapter.patch`（sha256 `32bc3ffd…`）與 Pi Web 整合層都不變。
 - `@earendil-works/pi-coding-agent` 從 `dependencies` 拿掉，只留在 `peerDependencies`（`"*"`），測試用的 SDK 1.0.0 改放 `devDependencies`。`optionalDependencies` 不採用：載入器不看它，但 npm 仍會把 SDK 裝進插件，還是一份和主機不同的 SDK，只是躲過檢查。
 - 只有背景 supervisor 判斷「Pi 是否還登記這個插件」時需要 SDK，改在那裡才載入。postinstall、`status`、`health`、`diagnose` 不需要 SDK。
@@ -110,7 +118,7 @@ Pi Agent / Pi Web 插件，管理共用 Paseo 執行環境，沿用 Claude Code�
 
 - Node.js 22.19.0+、npm、git。Linux（包含 Windows 既有 WSL2、Ubuntu、k3s/PaaS、HA add-on）需要 util-linux `flock`，以及 procps 的 `ps`（Paseo 0.17.4 停止與啟動時用它確認終端機程序已結束；缺少的後果見上方「終端機 worker 與 `ps`」）；macOS 使用 Node SQLite 交易鎖。原生 Windows 不在本次範圍。各平台的真實部署與 provider 驗收須分別記錄，不能由來源測試推定通過。
 - Pi `@earendil-works/pi-coding-agent` 1.0.0+，由主機提供（Pi Web 或 pi CLI；peer dependency，插件不自帶）。插件依序用擴充載入器交給它的主機 SDK、一般解析、主機傳入的 `PI_PASEO_SDK_ROOT`、`npm root -g` 底下的 pi CLI 或 Pi Web 找 SDK；在 Pi 之外手動執行 `pi-paseo supervisor` 等指令時，可把 `PI_PASEO_SDK_ROOT` 設成 SDK 的套件目錄。
-- Pi Web 0.25.0，整合層固定基底 commit `167d493f94a52682f70fe63bbc918cd8792886b7`（0.1.32-antigravity.0 以前是 0.10.0 `6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068`）。
+- Pi Web 0.26.1，整合層固定基底 commit `5e5d582f24409adcbe4f81cdb22e485f3bc66696`（0.1.33～0.1.34-antigravity.0 是 0.25.0 `167d493f94a52682f70fe63bbc918cd8792886b7`；0.1.32-antigravity.0 以前是 0.10.0 `6fcd7d44981ab51a21d6cd6eb06d361d0e3d3068`）。
 - Paseo `@getpaseo/cli` 0.17.4（managed runtime revision `0.17.4-r2-a651f42711da`，內建 Better Paseo 1.7.0），使用發行包內固定的修補依賴 lockfile，下載至持久 HOME 的獨立版本目錄。0.1.18–0.1.23 安裝的 `0.11.2-r4-4cf9d40940bf` 等 0.11.2 版本目錄只保留給升級前仍在執行的 daemon 停止使用。
 - 登入在執行 Pi Web 的同一使用者 HOME。插件沿用現有 provider CLI；缺少時下載固定版本到插件的獨立目錄。既有帳號資料用於官方 CLI 登入。
 

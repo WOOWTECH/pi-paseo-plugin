@@ -5,8 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 
 // verify-host runs this from the patched Pi Web checkout before any SDK repair.
-// Pi SDK 1.11.0 (Pi Web 0.25.0) ships no npm-shrinkwrap.json and declares semver 7.8.5 exactly; the host lock's
-// root semver 7.8.6 plus its override make npm give the SDK the root copy. A private copy, if a lock ever adds one,
+// Pi SDK 1.12.0 (Pi Web 0.26.1) ships no npm-shrinkwrap.json and declares semver 7.8.6 exactly (1.11.0 in Pi Web 0.25.0
+// declared 7.8.5); the host lock's root semver 7.8.6 plus its override make npm give the SDK the root copy. A private copy, if a lock ever adds one,
 // must be the same 7.8.6 bytes.
 test('Pi Web and the Pi SDK package manager load their own locked semver 7.8.6', () => {
   const host = fs.realpathSync(process.cwd());
@@ -16,8 +16,8 @@ test('Pi Web and the Pi SDK package manager load their own locked semver 7.8.6',
   const lock = web('./package-lock.json').packages;
   assert.equal(web('./package.json').dependencies.semver, '7.8.6');
   assert.equal(lock[''].dependencies.semver, '7.8.6');
-  assert.equal(lock[sdk].version, '1.11.0');
-  assert.equal(web(`./${sdk}/package.json`).version, '1.11.0');
+  assert.equal(lock[sdk].version, '1.12.0');
+  assert.equal(web(`./${sdk}/package.json`).version, '1.12.0');
 
   const rootKey = 'node_modules/semver';
   const sdkKey = `${sdk}/node_modules/semver`;

@@ -43,7 +43,10 @@ const BRAND_0181_R1=Object.freeze({original:'df1036143bbc96b15b2a84915bb7d0581a9
 const TASKS_0181_R1=Object.freeze({registrySha256:'f20ea6c51acf595a72148998547ab6edc8623275f3a36f86eb2dc51415f2098e',provenanceSha256:'d99accbcccfe8edcc7809e71c89a5565fe0411944bff659181fd07b8bd860442',patchId:'5a40143b1d2a62f101d6e1497c71c85e9ec629aee6da33a78c878c776e1211a2'});
 // Frozen Agent Connect 0.1.29-0.1.31-antigravity.0 (Native v0.2.22): 0.1.28's patches and payload with cross-spawn 7.1.2.
 const LOCK_0181_ANTIGRAVITY='0eab31a359a7707f1162d2a328371876ba89346b39c1cc20c25e0c898d529c6a';
+// Frozen Agent Connect 0.1.32-0.1.34-antigravity.0: the same patches and payload with hono 4.13.28 and parse5 8.1.1.
+const LOCK_0181_HONO='650ff47586d46437f4c838fbd43af5b9c1b262109b1123ef0905ca5d3c3509d3';
 const priorReleases=[
+ {version:'0.18.1',generation:'r1',sha:LOCK_0181_HONO,pid:PID_0174_R1,brand:BRAND_0181_R1,tasks:TASKS_0181_R1,recordedRevision:true,verifyLock:true},
  {version:'0.18.1',generation:'r1',sha:LOCK_0181_ANTIGRAVITY,pid:PID_0174_R1,brand:BRAND_0181_R1,tasks:TASKS_0181_R1,recordedRevision:true,verifyLock:true},
  {version:'0.18.1',generation:'r1',sha:LOCK_0181_R1,pid:PID_0174_R1,brand:BRAND_0181_R1,tasks:TASKS_0181_R1,recordedRevision:true,verifyLock:true},
  {version:'0.17.5',generation:'r4',sha:LOCK_0175_R1,pid:PID_0174_R1,brand:BRAND_0175_R1,tasks:TASKS_0175_R4,recordedRevision:true},
