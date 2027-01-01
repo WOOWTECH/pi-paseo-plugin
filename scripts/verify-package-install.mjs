@@ -121,14 +121,14 @@ async function ownedSdk(archive) {
       const sdk = path.join(cwd, 'node_modules/${SDK}');
       const sr = createRequire(path.join(sdk, 'package.json'));
       const br = createRequire(sr.resolve('minimatch'));
-      if (JSON.parse(fs.readFileSync(br.resolve('brace-expansion/package.json'))).version !== '5.0.12' ||
+      if (JSON.parse(fs.readFileSync(br.resolve('brace-expansion/package.json'))).version !== '5.1.6' ||
           sr('minimatch').braceExpand('{a,b}').join() !== 'a,b') process.exit(1);
-      for (const [name, major, minor, patch] of [['cross-spawn', 7, 1, 2], ['ws', 8, 23, 0]]) {
+      for (const [name, major, minor, patch] of [['cross-spawn', 7, 1, 2], ['ws', 8, 23, 4]]) {
         const v = JSON.parse(fs.readFileSync(sr.resolve(name + '/package.json'))).version.split('.').map(Number);
         if (v[0] !== major || v[1] < minor || (v[1] === minor && v[2] < patch)) process.exit(1);
       }
       const mv = JSON.parse(fs.readFileSync(sr.resolve('minimatch/package.json'))).version.split('.').map(Number);
-      if (mv[0] < 11 || (mv[0] === 11 && mv[1] === 0 && mv[2] < 8) ||
+      if (mv[0] < 11 || (mv[0] === 11 && mv[1] === 0 && mv[2] < 25) ||
           sr('minimatch').minimatch('extensions/keep.ts', 'extensions/*.ts') !== true) process.exit(1);
       // Without a lockfile npm can select a newer Pi SDK than the development lock.
       const managerFile = path.join(sdk, 'dist/core/package-manager.js');
